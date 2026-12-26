@@ -1,0 +1,1 @@
+ALTER TABLE "shops" ADD COLUMN "verify_checked_at" timestamp with time zone;

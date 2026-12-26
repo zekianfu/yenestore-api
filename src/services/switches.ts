@@ -1,0 +1,218 @@
+/**
+ * Feature switches (step 3d-4b): whole features a super admin can turn off for everyone.
+ *
+ * No row means the feature is ON, so a fresh database runs with everything on. Each server copy
+ * keeps the answer for 10 seconds, so a switch takes up to 10 seconds to reach every copy.
+ * Things already done are never undone by a switch: orders placed carry on, requests already
+ * sent can still be reviewed, open shops stay open, people already on a team stay.
+ */
+import { desc, eq, inArray, sql } from "drizzle-orm";
+import { db, type Conn } from "../db";
+import { ads, auditLog, featureSwitches, payments, platformSettings, users } from "../db/schema";
+import { ApiError } from "../lib/errors";
+
+export const SWITCHES = [
+  "signups",
+  "no_licence",
+  "ordering",
+  "opening",
+  "team_invites",
+  "uploads",
+  "share_kit",
+  "new_buyers",
+  "delivery",
+  "products",
+  "excel",
+  "order_alerts",
+  "marketplace",
+  "reviews",
+  "item_alerts",
+  "follows",
+  "verified",
+  "ads",
+  "foryou",
+] as const;
+export type SwitchKey = (typeof SWITCHES)[number];
+
+/** What a person sees when they run into a switched-off feature. */
+const OFF_MESSAGE: Record<SwitchKey, string> = {
+  signups: "New shop sign-ups are closed for now. Please try again later.",
+  no_licence: "Right now only businesses with a trade licence can apply.",
+  ordering: "Ordering is paused for a short while. Please try again soon.",
+  opening: "New shops can't open just now. Your setup is saved; try again later.",
+  team_invites: "Team invites are paused for now. Please try again later.",
+  uploads: "Photo uploads are paused for a short while. Please try again soon.",
+  share_kit: "Sending the share kit is paused for now. The link and QR code are still on this page.",
+  new_buyers: "First orders from new buyers are paused for a short while. Please try again soon.",
+  delivery: "Delivery is paused for now. Please choose pickup at the shop.",
+  products: "Adding new products is paused for now. You can still change the ones you have.",
+  excel: "Excel files are paused for now. The report on this page still works.",
+  order_alerts: "Bot order alerts are paused.",
+  marketplace: "The Yene Store marketplace is closed for now. Each shop's own link still works.",
+  reviews: "Reviews are paused for now. Please try again later.",
+  item_alerts: "Item alerts are paused for now. Your saved alerts are kept.",
+  follows: "Following shops is paused for now. The shops you follow are kept.",
+  verified: "The verified badge is paused for now.",
+  ads: "Ads are paused for now. Ads already running get back the days they miss.",
+  foryou: "For you is paused for now. Popular items are shown instead.",
+};
+
+const CACHE_MS = 10_000;
+let cache: { at: number; off: Set<SwitchKey> } | null = null;
+// Bumped on every change here, so a read that started before a change never stores its old answer.
+let generation = 0;
+
+/**
+ * The features that are off right now (from a 10-second cache). Inside a transaction, pass it as
+ * `conn`: reading through the shared pool there would need a second connection while the
+ * transaction holds one, and enough of those at once would lock up every request.
+ */
+export async function offSwitches(conn: Conn = db): Promise<Set<SwitchKey>> {
+  if (cache && Date.now() - cache.at < CACHE_MS) return cache.off;
+  const started = generation;
+  const rows = await conn
+    .select({ key: featureSwitches.key })
+    .from(featureSwitches)
+    .where(eq(featureSwitches.enabled, false));
+  const off = new Set(
+    rows.map((r) => r.key).filter((k): k is SwitchKey => (SWITCHES as readonly string[]).includes(k)),
+  );
+  if (started === generation) cache = { at: Date.now(), off };
+  return off;
+}
+
+export async function isOn(key: SwitchKey, conn: Conn = db): Promise<boolean> {
+  return !(await offSwitches(conn)).has(key);
+}
+
+/** Refuses with a plain message when the feature is off. */
+export async function requireOn(key: SwitchKey, conn: Conn = db): Promise<void> {
+  if (!(await isOn(key, conn))) throw new ApiError(503, "feature_off", OFF_MESSAGE[key], { feature: key });
+}
+
+/** For tests and for this copy right after a change. */
+export function clearSwitchCache() {
+  generation += 1;
+  cache = null;
+}
+
+export async function listSwitches() {
+  const rows = await db
+    .select({
+      key: featureSwitches.key,
+      enabled: featureSwitches.enabled,
+      note: featureSwitches.note,
+      updatedAt: featureSwitches.updatedAt,
+      byFirst: users.firstName,
+      byLast: users.lastName,
+    })
+    .from(featureSwitches)
+    .leftJoin(users, eq(users.id, featureSwitches.updatedBy))
+    .where(inArray(featureSwitches.key, [...SWITCHES]))
+    .orderBy(desc(featureSwitches.updatedAt));
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  return {
+    switches: SWITCHES.map((key) => {
+      const r = byKey.get(key);
+      return {
+        key,
+        on: r ? r.enabled : true,
+        note: r?.note ?? null,
+        changedAt: r ? r.updatedAt.toISOString() : null,
+        changedBy: r?.byFirst ? [r.byFirst, r.byLast].filter(Boolean).join(" ") : null,
+      };
+    }),
+  };
+}
+
+async function adsVisible(conn: Conn): Promise<boolean> {
+  const rows = await conn
+    .select({ enabled: featureSwitches.enabled })
+    .from(featureSwitches)
+    .where(inArray(featureSwitches.key, ["ads", "marketplace"]));
+  return rows.every((r) => r.enabled);
+}
+
+/** Set while ads are hidden (either switch off): when they stopped showing, by the database clock. */
+export const ADS_HIDDEN_KEY = "ads_hidden_since";
+
+/**
+ * Paid ads don't lose days while switched off: when ads stop showing the time is noted, and when
+ * they show again every approved ad that hadn't ended by then moves on by the time they were hidden.
+ */
+async function adsVisibilityChanged(tx: Conn, wasShowing: boolean, showing: boolean) {
+  if (wasShowing && !showing) {
+    // The database clock (not this server's), the same clock the days are given back by.
+    await tx
+      .insert(platformSettings)
+      .values({ key: ADS_HIDDEN_KEY, value: sql`to_jsonb(clock_timestamp())` })
+      .onConflictDoNothing({ target: platformSettings.key });
+  } else if (!wasShowing && showing) {
+    const [row] = await tx
+      .delete(platformSettings)
+      .where(eq(platformSettings.key, ADS_HIDDEN_KEY))
+      .returning({ value: platformSettings.value });
+    if (typeof row?.value !== "string") return;
+    const since = sql`${row.value}::timestamptz`;
+    // Nothing can be approved, have its time changed or be made while ads are hidden (ads.ts).
+    // The hidden stretch is cut out of the timeline: every approved ad that hadn't ended when ads
+    // went off runs on for as long as they were off, and one booked to start after that starts
+    // that much later. Every ad moves by the same amount, so no place holds more ads afterwards
+    // than before (a running banner that gets time back can't run into a booked one), and no one
+    // loses paid time. Its payment shows the new end.
+    await tx.execute(sql`
+      with moved as (
+        update ${ads}
+        set starts_at = case when starts_at > ${since}
+                             then starts_at + (clock_timestamp() - ${since})
+                             else starts_at end,
+            ends_at = ends_at + (clock_timestamp() - ${since}),
+            updated_at = now()
+        where status = 'approved' and ends_at > ${since} and end_told_at is null
+        returning id, starts_at, ends_at)
+      update ${payments} p
+      set covered_from = case when p.covered_from is null then null
+                              else greatest(p.covered_from, moved.starts_at) end,
+          covered_until = moved.ends_at, updated_at = now()
+      from moved where p.ad_id = moved.id and p.status = 'confirmed'`);
+  }
+}
+
+/** Turns a feature on or off, with an optional note, and records who did it. */
+export async function setSwitch(actorId: number, key: SwitchKey, on: boolean, note: string | null) {
+  const clean = (note ?? "").replace(/\s+/g, " ").trim().slice(0, 300) || null;
+  await db.transaction(async (tx) => {
+    // One change per switch at a time, even before its row exists, so the record matches.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"yenestore:switch:" + key}))`);
+    // Ads show only while both "ads" and "marketplace" are on: one lock for the pair, so the
+    // time they were hidden is worked out once.
+    const adsView = key === "ads" || key === "marketplace";
+    if (adsView) await tx.execute(sql`select pg_advisory_xact_lock(hashtext('yenestore:switch:ads-view'))`);
+    const showingBefore = adsView ? await adsVisible(tx) : true;
+    const [before] = await tx
+      .select()
+      .from(featureSwitches)
+      .where(eq(featureSwitches.key, key))
+      .for("update");
+    const wasOn = before ? before.enabled : true;
+    await tx
+      .insert(featureSwitches)
+      .values({ key, enabled: on, note: clean, updatedBy: actorId })
+      .onConflictDoUpdate({
+        target: featureSwitches.key,
+        set: { enabled: on, note: clean, updatedBy: actorId, updatedAt: new Date() },
+      });
+    if (adsView) await adsVisibilityChanged(tx, showingBefore, await adsVisible(tx));
+    // Pressing the same position twice changes nothing worth recording.
+    if (wasOn !== on || (before?.note ?? null) !== clean) {
+      await tx.insert(auditLog).values({
+        actorUserId: actorId,
+        action: "platform.switch",
+        target: `switch:${key}`,
+        data: { key, on, note: clean },
+      });
+    }
+  });
+  clearSwitchCache();
+  return listSwitches();
+}

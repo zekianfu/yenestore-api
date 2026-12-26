@@ -1,0 +1,3 @@
+ALTER TABLE "applications" ADD COLUMN "shop_id" integer;--> statement-breakpoint
+ALTER TABLE "applications" ADD CONSTRAINT "applications_shop_id_shops_id_fk" FOREIGN KEY ("shop_id") REFERENCES "public"."shops"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "platform_staff" ADD CONSTRAINT "platform_staff_role" CHECK ("platform_staff"."role" in ('super_admin', 'reviewer', 'support'));

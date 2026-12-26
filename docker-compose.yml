@@ -1,0 +1,39 @@
+# Local development services, standing in for AletCloud managed PostgreSQL 16 and object storage.
+#   docker compose up -d --wait
+name: yenestore
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: yene
+      POSTGRES_PASSWORD: yene-local-only
+      POSTGRES_DB: yenestore
+      # UTF-8 locale so Amharic trigram search works (see step0 README: locale C breaks it).
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=en_US.utf8"
+    ports:
+      - "127.0.0.1:5440:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/create-test-db.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yene -d yenestore"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  # S3-compatible photo storage (RustFS, as in LENS). The bucket is made by `npm run storage:setup`.
+  s3:
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: yene
+      RUSTFS_SECRET_KEY: yene-local-only
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports:
+      - "127.0.0.1:9040:9000"
+      - "127.0.0.1:9041:9001"
+    volumes:
+      - s3data:/data
+volumes:
+  pgdata:
+  s3data:

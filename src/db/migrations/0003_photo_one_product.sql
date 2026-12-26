@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "product_photos_shop_url_key" ON "product_photos" USING btree ("shop_id","url");

@@ -1,0 +1,177 @@
+/**
+ * What a Mini App link opens (plan section 3.2). The value is Telegram's signed `start_param`.
+ *
+ *   bole-mobile              a shop
+ *   bole-mobile_p8K3fQ       one product
+ *   bole-mobile_oX7k2...     one of the buyer's orders (from a bot message)
+ *   manage                   "Manage shop" (owner and staff)
+ *   manage_bole-mobile       manage that shop
+ *   manage_bole-mobile_o12   one order in it (from the owner's alert)
+ *   manage_bole-mobile_team  its team page (from the "someone joined" message)
+ *   manage_bole-mobile_billing its plan and payments (from a paywall reminder)
+ *   manage_bole-mobile_verify  its verified badge page (from a badge message)
+ *   manage_bole-mobile_ads   its ads (Promote and My ads, from an ad message)
+ *   manage_bole-mobile_requests  its buyer requests (cars, rentals, houses; from a request message)
+ *   admin_r12               one shop request (from the staff alert)
+ *   admin_p12               one payment to check (paywall staff alert)
+ *   admin_a12               one ad to check (ads staff alert)
+ *   admin_s<16 characters>  a link to join Yene Store's own staff
+ *   apply | admin | join_<16 characters>
+ *   alerts | alerts_12      the buyer's item alerts, or one of them (from an alert message)
+ *
+ * `_` separates the parts; shop codes never contain it. Opening a link grants nothing by
+ * itself: the server checks who the person is on every request.
+ */
+export type Entry =
+  | { kind: "home" }
+  | { kind: "shop"; code: string }
+  | { kind: "product"; code: string; productId: string }
+  | { kind: "order"; code: string; orderId: string }
+  | {
+      kind: "manage";
+      code?: string;
+      orderNumber?: number;
+      page?: "team" | "billing" | "verify" | "ads" | "requests";
+    }
+  | { kind: "apply" }
+  | { kind: "admin"; requestId?: number; paymentId?: number; adId?: number }
+  | { kind: "staffJoin"; token: string }
+  | { kind: "join"; token: string }
+  | { kind: "alerts"; alertId?: number }
+  | { kind: "unknown" };
+
+export const SHOP_CODE_RE = /^[a-z][a-z0-9-]{2,29}$/;
+
+/** Codes no shop can take (plan section 3.1), plus anything starting with join or apply. */
+const RESERVED = new Set([
+  "apply",
+  "manage",
+  "admin",
+  "join",
+  "help",
+  "yenestore",
+  "yene",
+  "shop",
+  "order",
+  "orders",
+  "cart",
+  "p",
+  "o",
+  "start",
+  "settings",
+  "alerts",
+]);
+
+export function isValidShopCode(code: string): boolean {
+  return (
+    SHOP_CODE_RE.test(code) &&
+    !code.includes("--") &&
+    !RESERVED.has(code) &&
+    !code.startsWith("join") &&
+    !code.startsWith("apply")
+  );
+}
+
+export function parseStartParam(raw: string | undefined): Entry {
+  if (!raw) return { kind: "home" };
+  if (raw === "apply") return { kind: "apply" };
+  if (raw === "admin") return { kind: "admin" };
+  if (raw === "manage") return { kind: "manage" };
+  if (raw === "alerts") return { kind: "alerts" };
+
+  const parts = raw.split("_");
+  if (parts[0] === "admin") {
+    const staff = parts.length === 2 ? /^s([A-Za-z0-9-]{16})$/.exec(parts[1]!) : null;
+    if (staff) return { kind: "staffJoin", token: staff[1]! };
+    const m = parts.length === 2 ? /^r([1-9]\d{0,8})$/.exec(parts[1]!) : null;
+    if (m) return { kind: "admin", requestId: Number(m[1]) };
+    const p = parts.length === 2 ? /^p([1-9]\d{0,8})$/.exec(parts[1]!) : null;
+    if (p) return { kind: "admin", paymentId: Number(p[1]) };
+    const a = parts.length === 2 ? /^a([1-9]\d{0,8})$/.exec(parts[1]!) : null;
+    return a ? { kind: "admin", adId: Number(a[1]) } : { kind: "unknown" };
+  }
+  if (parts[0] === "alerts") {
+    const m = parts.length === 2 ? /^([1-9]\d{0,8})$/.exec(parts[1]!) : null;
+    return m ? { kind: "alerts", alertId: Number(m[1]) } : { kind: "unknown" };
+  }
+  if (parts[0] === "join") {
+    return parts.length === 2 && /^[A-Za-z0-9-]{16}$/.test(parts[1]!)
+      ? { kind: "join", token: parts[1]! }
+      : { kind: "unknown" };
+  }
+  if (parts[0] === "manage") {
+    const code = parts[1];
+    if (!code || !SHOP_CODE_RE.test(code) || parts.length > 3) return { kind: "unknown" };
+    if (parts.length === 2) return { kind: "manage", code };
+    if (parts[2] === "team") return { kind: "manage", code, page: "team" };
+    if (parts[2] === "billing") return { kind: "manage", code, page: "billing" };
+    if (parts[2] === "verify") return { kind: "manage", code, page: "verify" };
+    if (parts[2] === "ads") return { kind: "manage", code, page: "ads" };
+    if (parts[2] === "requests") return { kind: "manage", code, page: "requests" };
+    const m = /^o([1-9]\d{0,8})$/.exec(parts[2]!);
+    return m ? { kind: "manage", code, orderNumber: Number(m[1]) } : { kind: "unknown" };
+  }
+
+  const [code, rest] = parts;
+  // Old codes stay valid forever, so only the format is checked here, not the reserved list.
+  if (!code || !SHOP_CODE_RE.test(code) || parts.length > 2) return { kind: "unknown" };
+  if (rest === undefined) return { kind: "shop", code };
+  const product = /^p([A-Za-z0-9]{6})$/.exec(rest);
+  if (product) return { kind: "product", code, productId: product[1]! };
+  const order = /^o([A-Za-z0-9]{10})$/.exec(rest);
+  if (order) return { kind: "order", code, orderId: order[1]! };
+  return { kind: "unknown" };
+}
+
+/** Yene Store itself: opens the app on the marketplace home (Telegram's "main Mini App" link). */
+export function homeLink(bot: string): string {
+  return `https://t.me/${bot}?startapp`;
+}
+export function shopLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=${code}`;
+}
+export function productLink(bot: string, code: string, productPublicId: string): string {
+  return `https://t.me/${bot}?startapp=${code}_p${productPublicId}`;
+}
+export function orderLink(bot: string, code: string, orderPublicId: string): string {
+  return `https://t.me/${bot}?startapp=${code}_o${orderPublicId}`;
+}
+export function manageLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}`;
+}
+export function manageTeamLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_team`;
+}
+export function adminRequestLink(bot: string, requestId: number): string {
+  return `https://t.me/${bot}?startapp=admin_r${requestId}`;
+}
+export function adminPaymentLink(bot: string, paymentId: number): string {
+  return `https://t.me/${bot}?startapp=admin_p${paymentId}`;
+}
+export function manageBillingLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_billing`;
+}
+export function manageVerifyLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_verify`;
+}
+export function adminAdLink(bot: string, adId: number): string {
+  return `https://t.me/${bot}?startapp=admin_a${adId}`;
+}
+export function manageAdsLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_ads`;
+}
+export function manageRequestsLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_requests`;
+}
+export function staffJoinLink(bot: string, token: string): string {
+  return `https://t.me/${bot}?startapp=admin_s${token}`;
+}
+export function joinLink(bot: string, token: string): string {
+  return `https://t.me/${bot}?startapp=join_${token}`;
+}
+export function manageOrderLink(bot: string, code: string, orderNumber: number): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_o${orderNumber}`;
+}
+export function alertsLink(bot: string, alertId?: number): string {
+  return `https://t.me/${bot}?startapp=alerts${alertId ? `_${alertId}` : ""}`;
+}

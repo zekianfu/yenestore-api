@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import { homeLink, isValidShopCode, parseStartParam } from "./start-param";
+
+describe("Yene Store's own link", () => {
+  it("is Telegram's main Mini App link, and opening it lands on the marketplace home", () => {
+    expect(homeLink("yenestorebot")).toBe("https://t.me/yenestorebot?startapp");
+    // Telegram sends no start value for a bare ?startapp, or an empty one.
+    expect(parseStartParam(undefined)).toEqual({ kind: "home" });
+    expect(parseStartParam("")).toEqual({ kind: "home" });
+  });
+});
+
+describe("parseStartParam", () => {
+  it("reads every link shape from plan section 3.2", () => {
+    expect(parseStartParam(undefined)).toEqual({ kind: "home" });
+    expect(parseStartParam("bole-mobile")).toEqual({ kind: "shop", code: "bole-mobile" });
+    expect(parseStartParam("bole-mobile_p8K3fQa")).toEqual({
+      kind: "product",
+      code: "bole-mobile",
+      productId: "8K3fQa",
+    });
+    expect(parseStartParam("bole_pAbC234")).toEqual({ kind: "product", code: "bole", productId: "AbC234" });
+    expect(parseStartParam("bole_oAbCdEfGh23")).toEqual({
+      kind: "order",
+      code: "bole",
+      orderId: "AbCdEfGh23",
+    });
+    expect(parseStartParam("manage")).toEqual({ kind: "manage" });
+    expect(parseStartParam("manage_bole")).toEqual({ kind: "manage", code: "bole" });
+    expect(parseStartParam("manage_bole_o12")).toEqual({ kind: "manage", code: "bole", orderNumber: 12 });
+    expect(parseStartParam("manage_bole_team")).toEqual({ kind: "manage", code: "bole", page: "team" });
+    expect(parseStartParam("apply")).toEqual({ kind: "apply" });
+    expect(parseStartParam("alerts")).toEqual({ kind: "alerts" });
+    expect(parseStartParam("alerts_12")).toEqual({ kind: "alerts", alertId: 12 });
+    for (const bad of ["alerts_0", "alerts_x", "alerts_12_3", "alerts_012"])
+      expect(parseStartParam(bad), bad).toEqual({ kind: "unknown" });
+    expect(isValidShopCode("alerts")).toBe(false);
+    expect(parseStartParam("admin")).toEqual({ kind: "admin" });
+    expect(parseStartParam("admin_r12")).toEqual({ kind: "admin", requestId: 12 });
+    expect(parseStartParam("admin_sAbCdEfGh12345678")).toEqual({
+      kind: "staffJoin",
+      token: "AbCdEfGh12345678",
+    });
+    for (const bad of ["admin_sShort", "admin_sAbCdEfGh123456789", "admin_sAbCdEfGh1234567!", "admin_s"])
+      expect(parseStartParam(bad), bad).toEqual({ kind: "unknown" });
+    for (const bad of ["admin_r0", "admin_r", "admin_12", "admin_r1_x", "admin_r01"])
+      expect(parseStartParam(bad)).toEqual({ kind: "unknown" });
+    expect(parseStartParam("join_abcdefgh12345678")).toEqual({ kind: "join", token: "abcdefgh12345678" });
+  });
+
+  it("refuses anything else", () => {
+    for (const v of [
+      "Bole",
+      "bo",
+      "bole_x",
+      "bole_p123",
+      "bole_p8K3fQ_x",
+      "manage_bole_o0",
+      "manage_Bole",
+      "join_short",
+      "bole.mobile",
+      "-bole",
+    ]) {
+      expect(parseStartParam(v)).toEqual({ kind: "unknown" });
+    }
+  });
+});
+
+describe("isValidShopCode", () => {
+  it("follows the code rules", () => {
+    expect(isValidShopCode("bole-mobile")).toBe(true);
+    expect(isValidShopCode("merkato2")).toBe(true);
+    for (const v of ["ab", "1bole", "bole--mobile", "Bole", "bole_mobile", "admin", "joinus", "apply-now"]) {
+      expect(isValidShopCode(v)).toBe(false);
+    }
+  });
+});

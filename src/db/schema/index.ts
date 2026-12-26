@@ -1,0 +1,1418 @@
+import { sql } from "drizzle-orm";
+import {
+  type AnyPgColumn,
+  bigint,
+  boolean,
+  check,
+  date,
+  doublePrecision,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  smallint,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  varchar,
+} from "drizzle-orm/pg-core";
+
+/**
+ * Yene Store data (plan section 11). Money is whole santim (1 ETB = 100).
+ *
+ * Money columns are bigint: a car price or a large order passes 2^31 santim (21.4M ETB).
+ *
+ * Shop separation is enforced twice:
+ *  1. In code: every shop query goes through `src/db/scope.ts`, which always filters by shop.
+ *  2. In the database: every shop-owned row carries `shop_id`, and rows that point at each
+ *     other do so with (shop_id, id) foreign keys, so an order item can never point at another
+ *     shop's variant even if the code had a bug.
+ */
+
+const ts = (name?: string) =>
+  name ? timestamp(name, { withTimezone: true }) : timestamp({ withTimezone: true });
+const createdAt = () => ts().notNull().defaultNow();
+
+// ── Enums ────────────────────────────────────────────────────
+
+export const language = pgEnum("language", ["am", "en", "om"]);
+export const shopStatus = pgEnum("shop_status", ["setup", "open", "paused", "closed"]);
+export const memberRole = pgEnum("member_role", ["owner", "manager", "staff"]);
+export const productStatus = pgEnum("product_status", ["draft", "active", "hidden"]);
+export const fulfilment = pgEnum("fulfilment", ["delivery", "pickup"]);
+export const orderStatus = pgEnum("order_status", [
+  "new",
+  "confirmed",
+  "out_for_delivery",
+  "ready_for_pickup",
+  "delivered",
+  "cancelled",
+]);
+/** held: stock reserved while unconfirmed (max 2 h) · released: hold ran out · taken · returned. */
+export const stockState = pgEnum("stock_state", ["held", "released", "taken", "returned"]);
+export const actorKind = pgEnum("actor_kind", ["buyer", "staff", "system", "platform"]);
+export const outboxStatus = pgEnum("outbox_status", ["pending", "sent", "dead"]);
+export const jobStatus = pgEnum("job_status", ["pending", "running", "done", "failed"]);
+/** Paywall: the opening fee (with the application) or a plan's months (from the shop). */
+export const paymentKind = pgEnum("payment_kind", ["opening", "plan", "ad"]);
+export const paymentMethod = pgEnum("payment_method", ["telebirr", "bank"]);
+export const paymentStatus = pgEnum("payment_status", [
+  "waiting",
+  "confirmed",
+  "rejected",
+  "to_refund",
+  "refunded",
+]);
+
+// ── People ───────────────────────────────────────────────────
+
+/** A Telegram account. The id is Telegram's own user id. */
+export const users = pgTable(
+  "users",
+  {
+    id: bigint({ mode: "number" }).primaryKey(),
+    firstName: varchar({ length: 128 }).notNull(),
+    lastName: varchar({ length: 128 }),
+    username: varchar({ length: 64 }),
+    language: language(),
+    /** Set only from a contact the bot received from this same account (plan section 2). */
+    phone: varchar({ length: 16 }),
+    phoneVerifiedAt: ts(),
+    /** The person allowed bot messages (requestWriteAccess or pressed Start). */
+    canMessage: boolean().notNull().default(false),
+    /** Telegram answered 403: the person blocked the bot. Cleared when they write to it again. */
+    unreachableAt: ts(),
+    /** When the person last placed an order anywhere (the admin's buyers list, newest first). */
+    lastOrderAt: ts(),
+    /** The delivery address the buyer chose to remember at checkout; they can remove it in Settings. */
+    savedAddress: varchar({ length: 300 }),
+    /** "Personalised for me" in Settings (For you): off = nothing is learned, popular items shown. */
+    personalised: boolean().notNull().default(true),
+    /** "Clear my history": follows and orders before this no longer shape For you. */
+    interestClearedAt: ts(),
+    /**
+     * When the person deleted their account. Their row stays (orders and reviews point at it) but
+     * everything personal was wiped; orders and reviews from before this show "Deleted user", and
+     * if they open Yene Store again they start with an empty history.
+     */
+    forgottenAt: ts(),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    index("users_created_idx").on(t.createdAt),
+    index("users_last_order_idx")
+      .on(t.lastOrderAt)
+      .where(sql`${t.lastOrderAt} is not null`),
+  ],
+);
+
+/**
+ * Yene Store's own team (plan section 4.3): super_admin = everything; reviewer = approve, ask for
+ * more, decline; support = look only (step 3d).
+ */
+export const PLATFORM_ROLES = ["super_admin", "reviewer", "support"] as const;
+export type PlatformRole = (typeof PLATFORM_ROLES)[number];
+export const platformStaff = pgTable(
+  "platform_staff",
+  {
+    userId: bigint({ mode: "number" })
+      .primaryKey()
+      .references(() => users.id),
+    role: varchar({ length: 16 }).$type<PlatformRole>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [check("platform_staff_role", sql`${t.role} in ('super_admin', 'reviewer', 'support')`)],
+);
+
+// ── Applying (plan section 4) ────────────────────────────────
+
+export const applicationStatus = pgEnum("application_status", [
+  "draft",
+  "submitted",
+  "needs_info",
+  "approved",
+  "declined",
+]);
+/** What shows the business is real: a trade licence, or (home sellers, decision 5) an ID. */
+export const applicationProof = pgEnum("application_proof", ["licence", "id"]);
+
+/**
+ * A business asking to open a shop. Saved after every step, so the applicant can stop and come
+ * back. Photo keys point into the PRIVATE bucket (a/<application id>/<kind>/<uuid>.<ext>), which
+ * only platform staff can read through the server. One open application per person.
+ */
+// ── Shop kinds ───────────────────────────────────────────────
+
+/** One product field a shop kind asks for. A field the super admin removes is only hidden:
+ * what shops typed stays in products.facts and shows again if the field comes back. */
+export interface KindField {
+  key: string;
+  label: string;
+  labelAm: string;
+  /** A list to pick from; without it the field is free text. */
+  choices?: string[];
+  hidden?: boolean;
+}
+
+/**
+ * What a shop sells (shop kinds, kinds.png): its names, the product fields it asks for, and how
+ * buyers act: "order" (cart, cash on delivery) or "ask" (call the seller or send a request). The
+ * built-in kinds are seeded by the migration; the super admin adds and edits kinds. A kind a
+ * shop uses is never deleted (shops.type points at it), only hidden from new sign-ups.
+ */
+export const shopKinds = pgTable(
+  "shop_kinds",
+  {
+    key: varchar({ length: 24 }).primaryKey(),
+    nameEn: varchar({ length: 40 }).notNull(),
+    nameAm: varchar({ length: 40 }).notNull(),
+    noteEn: varchar({ length: 80 }).notNull().default(""),
+    noteAm: varchar({ length: 80 }).notNull().default(""),
+    /** An app icon name (device, shirt, box, car, key, home…). */
+    icon: varchar({ length: 16 }).notNull().default("box"),
+    colour: varchar({ length: 7 }).notNull().default("#8E8E93"),
+    mode: varchar({ length: 8 }).$type<"order" | "ask">().notNull().default("order"),
+    /** What a price is for, first is the default: item, day, month. */
+    units: jsonb().$type<Array<"item" | "day" | "month">>().notNull().default(["item"]),
+    /** What an "ask" request asks for: nothing, a from–to range (rentals), or a day (visits). */
+    dates: varchar({ length: 8 }).$type<"none" | "range" | "day">().notNull().default("none"),
+    fields: jsonb().$type<KindField[]>().notNull().default([]),
+    /** Option names products of this kind use for versions; empty: the shop names its own. */
+    options: jsonb().$type<string[]>().notNull().default([]),
+    suggestions: jsonb().$type<Record<string, string[]>>().notNull().default({}),
+    builtIn: boolean().notNull().default(false),
+    /** Offered on the sign-up page. */
+    signup: boolean().notNull().default(true),
+    sort: smallint().notNull().default(100),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+    updatedBy: bigint({ mode: "number" }),
+  },
+  () => [
+    check("shop_kinds_mode", sql`mode in ('order', 'ask')`),
+    check("shop_kinds_dates", sql`dates in ('none', 'range', 'day')`),
+    check("shop_kinds_ask_only_dates", sql`mode = 'ask' or dates = 'none'`),
+  ],
+);
+
+export const applications = pgTable(
+  "applications",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    status: applicationStatus().notNull().default("draft"),
+    shopName: varchar({ length: 40 }),
+    shopType: varchar({ length: 24 }).references(() => shopKinds.key, { onUpdate: "cascade" }),
+    city: varchar({ length: 40 }),
+    area: varchar({ length: 80 }),
+    proof: applicationProof(),
+    proofKey: varchar({ length: 120 }),
+    tin: varchar({ length: 10 }),
+    lat: doublePrecision(),
+    lng: doublePrecision(),
+    shopPhotoKey: varchar({ length: 120 }),
+    /** Paywall: how the opening fee was paid, its transaction number and the receipt photo. */
+    feeMethod: paymentMethod(),
+    feeReference: varchar({ length: 40 }),
+    feeReceiptKey: varchar({ length: 120 }),
+    /** The fee asked for when the application was first sent (0 = none). Kept for resends. */
+    feeSantim: bigint({ mode: "number" }),
+    /** The applicant's checked phone, copied when they send it. */
+    phone: varchar({ length: 16 }),
+    agreedAt: ts(),
+    submittedAt: ts(),
+    decidedAt: ts(),
+    decidedBy: bigint({ mode: "number" }).references(() => users.id),
+    /** "Ask for more" text or the decline reason; the applicant sees it. */
+    decisionNote: varchar({ length: 500 }),
+    /** The shop made when it was approved (step 3b). */
+    shopId: integer().references((): AnyPgColumn => shops.id),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("applications_one_open")
+      .on(t.userId)
+      .where(sql`${t.status} in ('draft', 'submitted', 'needs_info')`),
+    index("applications_status_idx").on(t.status, t.submittedAt),
+    check("applications_tin", sql`${t.tin} is null or ${t.tin} ~ '^[0-9]{10}$'`),
+  ],
+);
+
+// ── Shops ────────────────────────────────────────────────────
+
+export const shops = pgTable(
+  "shops",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    /** Current code (plan section 3.1). Every code ever used is also in shop_codes. */
+    code: varchar({ length: 30 }).notNull().unique(),
+    name: varchar({ length: 80 }).notNull(),
+    type: varchar({ length: 24 })
+      .notNull()
+      .references(() => shopKinds.key, { onUpdate: "cascade" }),
+    status: shopStatus().notNull().default("setup"),
+    accentColor: varchar({ length: 7 }).notNull().default("#2A78C0"),
+    logoUrl: text(),
+    welcomeText: varchar({ length: 280 }),
+    languages: language()
+      .array()
+      .notNull()
+      .default(sql`'{am,en}'::language[]`),
+    phone: varchar({ length: 16 }),
+    city: varchar({ length: 64 }),
+    area: varchar({ length: 64 }),
+    deliveryEnabled: boolean().notNull().default(true),
+    pickupEnabled: boolean().notNull().default(false),
+    pickupAddress: varchar({ length: 200 }),
+    pickupHours: varchar({ length: 120 }),
+    /** Delivery is free when the items cost at least this much (plan section 5). Null = never free. */
+    freeDeliveryAboveSantim: bigint({ mode: "number" }),
+    /** "Same day if ordered before 16:00", shown to buyers. */
+    deliveryTimeText: varchar({ length: 120 }),
+    /** "Closed until …" text while paused. */
+    pausedUntil: ts(),
+    /** Opening days and hours shown to buyers ("Mon–Sat 9:00–19:00"), step 3c. */
+    hoursText: varchar({ length: 120 }),
+    /** Returns and warranty, shown to buyers. A template is offered (plan section 5). */
+    policyText: varchar({ length: 1500 }),
+    /** When the owner first opened the shop to buyers. */
+    openedAt: ts(),
+    /** Who paused or closed the shop: the owner, or Yene Store (only Yene Store can undo its own). */
+    statusBy: varchar({ length: 16 }).$type<"owner" | "platform" | "billing">(),
+    /** Why Yene Store paused or closed it; shown to the shop's owner, never to buyers. */
+    statusNote: varchar({ length: 300 }),
+    maxQtyPerItem: smallint().notNull().default(10),
+    /** Most of one variant that unconfirmed orders may hold together (plan section 7). */
+    maxHeldPerVariant: smallint().notNull().default(3),
+    lowStockAt: smallint().notNull().default(1),
+    /** Paywall: the shop's plan (null = none chosen yet; no limits apply). */
+    planId: integer().references((): AnyPgColumn => plans.id),
+    /** Paid time from confirmed plan payments. */
+    paidUntil: ts(),
+    /** Free time given by Yene Store staff. */
+    freeUntil: ts(),
+    freeForever: boolean().notNull().default(false),
+    // Marketplace: shown reviews only, kept in step with the reviews table in the same transaction.
+    ratingCount: integer().notNull().default(0),
+    ratingTotal: integer().notNull().default(0),
+    /** Verified badge: when Yene Store approved it (null = not verified). */
+    verifiedAt: ts(),
+    /** When the monthly check last found it below the rules; cleared when it's back above. */
+    verifyWarnedAt: ts(),
+    /** When the monthly check last looked at this verified shop. */
+    verifyCheckedAt: ts(),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    check("shops_code_format", sql`${t.code} ~ '^[a-z][a-z0-9-]{2,29}$' and ${t.code} !~ '--'`),
+    check("shops_accent_format", sql`${t.accentColor} ~ '^#[0-9A-Fa-f]{6}$'`),
+    check("shops_status_by", sql`${t.statusBy} is null or ${t.statusBy} in ('owner', 'platform', 'billing')`),
+    check("shops_limits", sql`${t.maxQtyPerItem} between 1 and 100 and ${t.maxHeldPerVariant} >= 1`),
+    check(
+      "shops_free_delivery",
+      sql`${t.freeDeliveryAboveSantim} is null or ${t.freeDeliveryAboveSantim} > 0`,
+    ),
+  ],
+);
+
+/** Every code a shop has had. Old codes keep pointing at the shop, so old links never break. */
+export const shopCodes = pgTable(
+  "shop_codes",
+  {
+    code: varchar({ length: 30 }).primaryKey(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    createdAt: createdAt(),
+  },
+  (t) => [index("shop_codes_shop_idx").on(t.shopId)],
+);
+
+export const shopMembers = pgTable(
+  "shop_members",
+  {
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    userId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    role: memberRole().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.shopId, t.userId] }), index("shop_members_user_idx").on(t.userId)],
+);
+
+/**
+ * Join links for a shop's team (plan step 2d): t.me/<bot>?startapp=join_<16 characters>.
+ * Only a SHA-256 of the token is kept, so the database alone can't be used to join. Single use,
+ * 48 hours, and the owner can cancel one before it is used.
+ */
+export const shopInvites = pgTable(
+  "shop_invites",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    tokenHash: varchar({ length: 64 }).notNull(),
+    role: memberRole().notNull(),
+    createdBy: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+    expiresAt: ts().notNull(),
+    usedAt: ts(),
+    usedBy: bigint({ mode: "number" }).references(() => users.id),
+    revokedAt: ts(),
+  },
+  (t) => [
+    uniqueIndex("shop_invites_token_key").on(t.tokenHash),
+    index("shop_invites_shop_idx").on(t.shopId),
+    check("shop_invites_role", sql`${t.role} <> 'owner'`),
+  ],
+);
+
+/** Every shop has at least one branch; stock is kept per branch (plan section 11). */
+export const branches = pgTable(
+  "branches",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    name: varchar({ length: 80 }).notNull(),
+    address: varchar({ length: 200 }),
+    isDefault: boolean().notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("branches_shop_id_key").on(t.shopId, t.id),
+    uniqueIndex("branches_one_default")
+      .on(t.shopId)
+      .where(sql`${t.isDefault}`),
+  ],
+);
+
+export const deliveryZones = pgTable(
+  "delivery_zones",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    name: varchar({ length: 80 }).notNull(),
+    feeSantim: bigint({ mode: "number" }).notNull(),
+    active: boolean().notNull().default(true),
+    sort: smallint().notNull().default(0),
+  },
+  (t) => [
+    unique("delivery_zones_shop_id_key").on(t.shopId, t.id),
+    check("delivery_zones_fee", sql`${t.feeSantim} >= 0`),
+  ],
+);
+
+// ── Catalogue ────────────────────────────────────────────────
+
+export const categories = pgTable(
+  "categories",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    name: varchar({ length: 60 }).notNull(),
+    icon: varchar({ length: 32 }),
+    sort: smallint().notNull().default(0),
+  },
+  (t) => [unique("categories_shop_id_key").on(t.shopId, t.id)],
+);
+
+export const products = pgTable(
+  "products",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    /** Short random id used in links: `<shop code>_p<publicId>`. */
+    publicId: varchar({ length: 12 }).notNull().unique(),
+    categoryId: integer(),
+    name: varchar({ length: 120 }).notNull(),
+    /** normalizeSearch(name + brand): kept by the code that writes products. */
+    searchText: text().notNull(),
+    description: varchar({ length: 4000 }),
+    /** Facts from the shop type (brand, condition, warranty …), shown as a plain list. */
+    facts: jsonb().$type<Record<string, string>>().notNull().default({}),
+    /** What the price is for: item, day (rentals) or month (houses for rent); from its kind's units. */
+    priceUnit: varchar({ length: 8 }).$type<"item" | "day" | "month">().notNull().default("item"),
+    /** Option names in display order, e.g. ["Storage", "Colour"]. */
+    optionNames: jsonb().$type<string[]>().notNull().default([]),
+    status: productStatus().notNull().default("draft"),
+    /** Set when Yene Store staff hid it after a report: the shop can't show it again by itself. */
+    platformHiddenAt: ts(),
+    platformHiddenReason: varchar({ length: 300 }),
+    /** When it was first shown to buyers: "new items" for followers. */
+    publishedAt: ts(),
+    sort: integer().notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    unique("products_shop_id_key").on(t.shopId, t.id),
+    foreignKey({
+      name: "products_category_fk",
+      columns: [t.shopId, t.categoryId],
+      foreignColumns: [categories.shopId, categories.id],
+    }),
+    index("products_shop_list_idx").on(t.shopId, t.status, t.sort),
+    index("products_search_trgm_idx").using("gin", sql`${t.searchText} gin_trgm_ops`),
+    // Closest names first, straight from the index (similar items, search): R5 load test.
+    index("products_search_trgm_gist").using("gist", sql`${t.searchText} gist_trgm_ops`),
+    // The item alerts sweep reads what changed since its last round.
+    index("products_updated_idx").on(t.updatedAt),
+  ],
+);
+
+export const productPhotos = pgTable(
+  "product_photos",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer().notNull(),
+    productId: integer().notNull(),
+    url: text().notNull(),
+    sort: smallint().notNull().default(0),
+  },
+  (t) => [
+    foreignKey({
+      name: "product_photos_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }).onDelete("cascade"),
+    index("product_photos_product_idx").on(t.productId, t.sort),
+    // One photo file belongs to one product: removing it from a product deletes the file.
+    uniqueIndex("product_photos_shop_url_key").on(t.shopId, t.url),
+  ],
+);
+
+/** One per option combination, e.g. 256 GB · Blue. A product without options has one. */
+export const variants = pgTable(
+  "variants",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer().notNull(),
+    productId: integer().notNull(),
+    /** Values in the order of products.option_names, e.g. ["256 GB", "Blue"]. */
+    options: jsonb().$type<string[]>().notNull().default([]),
+    priceSantim: bigint({ mode: "number" }).notNull(),
+    /**
+     * The price before a discount, when the shop wants one shown: buyers see it crossed out
+     * beside the price, with the percent off. Null = no discount. Buyers always pay priceSantim.
+     */
+    wasPriceSantim: bigint({ mode: "number" }),
+    /** When the current discount started (or its price last dropped): "discounts" for followers. */
+    discountSince: ts(),
+    active: boolean().notNull().default(true),
+    sort: smallint().notNull().default(0),
+  },
+  (t) => [
+    unique("variants_shop_id_key").on(t.shopId, t.id),
+    foreignKey({
+      name: "variants_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    index("variants_product_idx").on(t.productId),
+    check("variants_price", sql`${t.priceSantim} > 0`),
+    check("variants_was_price", sql`${t.wasPriceSantim} is null or ${t.wasPriceSantim} > ${t.priceSantim}`),
+  ],
+);
+
+/**
+ * Stock of a variant in a branch. `held` is stock reserved by unconfirmed orders.
+ * The checks make overselling impossible in the database itself.
+ */
+export const variantStock = pgTable(
+  "variant_stock",
+  {
+    shopId: integer().notNull(),
+    variantId: integer().notNull(),
+    branchId: integer().notNull(),
+    onHand: integer().notNull().default(0),
+    held: integer().notNull().default(0),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.variantId, t.branchId] }),
+    foreignKey({
+      name: "variant_stock_variant_fk",
+      columns: [t.shopId, t.variantId],
+      foreignColumns: [variants.shopId, variants.id],
+    }),
+    foreignKey({
+      name: "variant_stock_branch_fk",
+      columns: [t.shopId, t.branchId],
+      foreignColumns: [branches.shopId, branches.id],
+    }),
+    check("variant_stock_amounts", sql`${t.onHand} >= 0 and ${t.held} >= 0 and ${t.held} <= ${t.onHand}`),
+    index("variant_stock_updated_idx").on(t.updatedAt),
+  ],
+);
+
+// ── Orders ───────────────────────────────────────────────────
+
+/** Next order number per shop (#1, #2, …), taken in the same transaction as the order. */
+export const orderCounters = pgTable("order_counters", {
+  shopId: integer()
+    .primaryKey()
+    .references(() => shops.id),
+  next: integer().notNull().default(1),
+});
+
+export const orders = pgTable(
+  "orders",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    number: integer().notNull(),
+    /** Random id for the buyer's order link; never guessable from the number. */
+    publicId: varchar({ length: 16 }).notNull().unique(),
+    buyerId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    branchId: integer().notNull(),
+    status: orderStatus().notNull().default("new"),
+    fulfilment: fulfilment().notNull(),
+    zoneId: integer(),
+    zoneName: varchar({ length: 80 }),
+    address: varchar({ length: 300 }),
+    lat: doublePrecision(),
+    lng: doublePrecision(),
+    phone: varchar({ length: 16 }).notNull(),
+    buyerName: varchar({ length: 200 }).notNull(),
+    note: varchar({ length: 500 }),
+    language: language().notNull(),
+    subtotalSantim: bigint({ mode: "number" }).notNull(),
+    deliveryFeeSantim: bigint({ mode: "number" }).notNull().default(0),
+    totalSantim: bigint({ mode: "number" }).notNull(),
+    stockState: stockState().notNull().default("held"),
+    holdExpiresAt: ts(),
+    cancelReason: varchar({ length: 32 }),
+    cancelNote: varchar({ length: 300 }),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+    confirmedAt: ts(),
+    deliveredAt: ts(),
+    cancelledAt: ts(),
+    /** The buyer tapped "I got my order" (R8): opens the review even if the shop never marks it delivered. */
+    buyerReceivedAt: ts(),
+    /** A key the app makes once per checkout, so sending the same order twice makes it once. */
+    clientKey: varchar({ length: 40 }),
+  },
+  (t) => [
+    unique("orders_shop_number_key").on(t.shopId, t.number),
+    unique("orders_shop_id_key").on(t.shopId, t.id),
+    foreignKey({
+      name: "orders_branch_fk",
+      columns: [t.shopId, t.branchId],
+      foreignColumns: [branches.shopId, branches.id],
+    }),
+    foreignKey({
+      name: "orders_zone_fk",
+      columns: [t.shopId, t.zoneId],
+      foreignColumns: [deliveryZones.shopId, deliveryZones.id],
+    }),
+    index("orders_shop_status_idx").on(t.shopId, t.status, t.createdAt),
+    index("orders_buyer_idx").on(t.buyerId, t.createdAt),
+    // Dashboard, reports and today's numbers look up orders by when they happened.
+    index("orders_created_idx").on(t.createdAt),
+    index("orders_shop_created_idx").on(t.shopId, t.createdAt),
+    index("orders_delivered_idx")
+      .on(t.deliveredAt)
+      .where(sql`${t.status} = 'delivered'`),
+    index("orders_shop_delivered_idx")
+      .on(t.shopId, t.deliveredAt)
+      .where(sql`${t.status} = 'delivered'`),
+    index("orders_cancelled_idx")
+      .on(t.cancelledAt)
+      .where(sql`${t.status} = 'cancelled'`),
+    // The admin's all-orders tabs and phone search.
+    index("orders_status_id_idx").on(t.status, t.id),
+    index("orders_phone_idx").on(t.phone),
+    // A repeated "Place order" (lost answer, double tap) gives back the same order.
+    uniqueIndex("orders_client_key_idx")
+      .on(t.buyerId, t.clientKey)
+      .where(sql`${t.clientKey} is not null`),
+    index("orders_hold_idx")
+      .on(t.holdExpiresAt)
+      .where(sql`${t.stockState} = 'held'`),
+    check(
+      "orders_totals",
+      sql`${t.subtotalSantim} > 0 and ${t.deliveryFeeSantim} >= 0 and ${t.totalSantim} = ${t.subtotalSantim} + ${t.deliveryFeeSantim}`,
+    ),
+  ],
+);
+
+/** A copy of name, options and price at order time, so later price changes never alter old orders. */
+export const orderItems = pgTable(
+  "order_items",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer().notNull(),
+    orderId: integer().notNull(),
+    variantId: integer().notNull(),
+    productName: varchar({ length: 120 }).notNull(),
+    options: jsonb().$type<string[]>().notNull().default([]),
+    unitPriceSantim: bigint({ mode: "number" }).notNull(),
+    qty: smallint().notNull(),
+    lineTotalSantim: bigint({ mode: "number" }).notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "order_items_order_fk",
+      columns: [t.shopId, t.orderId],
+      foreignColumns: [orders.shopId, orders.id],
+    }),
+    foreignKey({
+      name: "order_items_variant_fk",
+      columns: [t.shopId, t.variantId],
+      foreignColumns: [variants.shopId, variants.id],
+    }),
+    index("order_items_order_idx").on(t.orderId),
+    check(
+      "order_items_amounts",
+      sql`${t.qty} > 0 and ${t.unitPriceSantim} > 0 and ${t.lineTotalSantim} = ${t.unitPriceSantim} * ${t.qty}`,
+    ),
+  ],
+);
+
+/** Every status change: who and when (plan section 8). */
+export const orderEvents = pgTable(
+  "order_events",
+  {
+    id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer().notNull(),
+    orderId: integer().notNull(),
+    fromStatus: orderStatus(),
+    toStatus: orderStatus().notNull(),
+    actorKind: actorKind().notNull(),
+    actorUserId: bigint({ mode: "number" }),
+    note: varchar({ length: 300 }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "order_events_order_fk",
+      columns: [t.shopId, t.orderId],
+      foreignColumns: [orders.shopId, orders.id],
+    }),
+    index("order_events_order_idx").on(t.orderId, t.createdAt),
+  ],
+);
+
+/**
+ * Blocked buyers. Blocks follow the phone number, not only the Telegram account (plan section 7).
+ * shop_id null = blocked in every shop (set by the platform).
+ */
+export const buyerBlocks = pgTable(
+  "buyer_blocks",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer().references(() => shops.id),
+    phone: varchar({ length: 16 }),
+    userId: bigint({ mode: "number" }).references(() => users.id),
+    reason: varchar({ length: 32 }).notNull(),
+    createdBy: bigint({ mode: "number" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("buyer_blocks_phone_idx").on(t.phone),
+    index("buyer_blocks_user_idx").on(t.userId),
+    check("buyer_blocks_target", sql`${t.phone} is not null or ${t.userId} is not null`),
+  ],
+);
+
+// ── Messages and timed work ──────────────────────────────────
+
+/** Limits counted the same on every server copy (src/lib/rate-limit.ts sharedRateLimit), R6. */
+export const rateLimits = pgTable(
+  "rate_limits",
+  {
+    key: varchar({ length: 120 }).primaryKey(),
+    hits: integer().notNull(),
+    resetAt: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [index("rate_limits_reset_idx").on(t.resetAt)],
+);
+
+/** Bot messages are saved first, then sent and retried (plan section 8). */
+export const outbox = pgTable(
+  "outbox",
+  {
+    id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    chatId: bigint({ mode: "number" }).notNull(),
+    /** Bot API method and its parameters, e.g. sendMessage {text, reply_markup}. */
+    method: varchar({ length: 32 }).notNull(),
+    payload: jsonb().$type<Record<string, unknown>>().notNull(),
+    /** Prevents the same message being queued twice (e.g. "order 12 confirmed → buyer"). */
+    dedupeKey: varchar({ length: 120 }).unique(),
+    status: outboxStatus().notNull().default("pending"),
+    attempts: smallint().notNull().default(0),
+    nextAttemptAt: ts().notNull().defaultNow(),
+    lockedUntil: ts(),
+    lastError: varchar({ length: 300 }),
+    createdAt: createdAt(),
+    sentAt: ts(),
+  },
+  (t) => [
+    index("outbox_due_idx")
+      .on(t.nextAttemptAt)
+      .where(sql`${t.status} = 'pending'`),
+  ],
+);
+
+/** Timed work for the job runner: reminders, automatic cancel, releasing stock holds. */
+export const jobs = pgTable(
+  "jobs",
+  {
+    id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    kind: varchar({ length: 40 }).notNull(),
+    payload: jsonb().$type<Record<string, unknown>>().notNull().default({}),
+    runAt: ts().notNull(),
+    dedupeKey: varchar({ length: 120 }).unique(),
+    status: jobStatus().notNull().default("pending"),
+    attempts: smallint().notNull().default(0),
+    lockedUntil: ts(),
+    lastError: varchar({ length: 300 }),
+    createdAt: createdAt(),
+    doneAt: ts(),
+  },
+  (t) => [
+    index("jobs_due_idx")
+      .on(t.runAt)
+      .where(sql`${t.status} = 'pending'`),
+    // Jobs whose copy stopped mid-way are found without reading the whole table.
+    index("jobs_running_idx")
+      .on(t.lockedUntil)
+      .where(sql`${t.status} = 'running'`),
+  ],
+);
+
+/** Staff and platform actions: who changed what, and when (plan section 9). */
+/**
+ * Join links for Yene Store's own staff (step 3d-4): t.me/<bot>?startapp=admin_s<16 characters>.
+ * Same rules as a shop's team links: only a SHA-256 of the token is kept, single use, and a
+ * super admin can cancel one before it is used. They last 24 hours.
+ */
+export const platformInvites = pgTable(
+  "platform_invites",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    tokenHash: varchar({ length: 64 }).notNull(),
+    role: varchar({ length: 16 }).$type<PlatformRole>().notNull(),
+    createdBy: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+    expiresAt: ts().notNull(),
+    usedAt: ts(),
+    usedBy: bigint({ mode: "number" }).references(() => users.id),
+    revokedAt: ts(),
+  },
+  (t) => [
+    uniqueIndex("platform_invites_token_key").on(t.tokenHash),
+    check("platform_invites_role", sql`${t.role} in ('super_admin', 'reviewer', 'support')`),
+  ],
+);
+
+/** Whole features a super admin can switch off (step 3d-4). No row means the feature is on. */
+export const featureSwitches = pgTable("feature_switches", {
+  key: varchar({ length: 32 }).primaryKey(),
+  enabled: boolean().notNull(),
+  note: varchar({ length: 300 }),
+  updatedBy: bigint({ mode: "number" }).references(() => users.id),
+  updatedAt: createdAt(),
+});
+
+/** Platform settings a super admin can change (step 3d-4c). No row means the built-in default. */
+export const platformSettings = pgTable("platform_settings", {
+  key: varchar({ length: 32 }).primaryKey(),
+  value: jsonb().$type<unknown>().notNull(),
+  updatedBy: bigint({ mode: "number" }).references(() => users.id),
+  updatedAt: createdAt(),
+});
+
+/** Messages from Yene Store to shop owners (step 3d-4c): one row per message, sent to many. */
+export const broadcasts = pgTable(
+  "broadcasts",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    text: varchar({ length: 1000 }).notNull(),
+    audience: varchar({ length: 16 }).notNull(),
+    recipients: integer().notNull(),
+    sentBy: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [check("broadcasts_audience", sql`${t.audience} in ('open', 'owners', 'teams')`)],
+);
+
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer(),
+    actorUserId: bigint({ mode: "number" }),
+    action: varchar({ length: 48 }).notNull(),
+    target: varchar({ length: 64 }),
+    data: jsonb().$type<Record<string, unknown>>(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("audit_log_shop_idx").on(t.shopId, t.createdAt)],
+);
+
+// ── Paywall ──────────────────────────────────────────────────
+
+/** Plans shops pay for (prices set by the super admin). Hidden plans stay on shops already on them. */
+export const plans = pgTable("plans", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  name: varchar({ length: 40 }).notNull(),
+  monthlySantim: bigint({ mode: "number" }).notNull().default(0),
+  /** 12 months at once. 0 = twelve times the monthly price. */
+  yearlySantim: bigint({ mode: "number" }).notNull().default(0),
+  /** Null = no limit. */
+  maxProducts: integer(),
+  /** People on the team, owner included. Null = no limit. */
+  maxTeam: smallint(),
+  /** How many followers the shop's messages reach (the earliest followers); null = no limit. */
+  followerReach: integer(),
+  /** Similar items from other shops are left off this shop's own pages (marketplace). */
+  hideOtherShops: boolean().notNull().default(false),
+  /** Offered to owners choosing a plan. */
+  active: boolean().notNull().default(true),
+  sort: smallint().notNull().default(0),
+  createdAt: createdAt(),
+  updatedAt: createdAt(),
+});
+
+/**
+ * What an owner or applicant says they paid, and what staff decided. No money passes through
+ * Yene Store's servers: the owner pays by Telebirr or bank and sends the transaction number.
+ */
+export const payments = pgTable(
+  "payments",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    kind: paymentKind().notNull(),
+    shopId: integer().references(() => shops.id),
+    applicationId: integer().references(() => applications.id),
+    planId: integer().references(() => plans.id),
+    /** For an ad payment: the ad it pays for. */
+    adId: integer().references((): AnyPgColumn => ads.id),
+    months: smallint(),
+    amountSantim: bigint({ mode: "number" }).notNull(),
+    method: paymentMethod().notNull(),
+    /** The transaction number, in capitals without spaces. */
+    reference: varchar({ length: 40 }).notNull(),
+    /** Private bucket: a/<application>/receipt/… or b/<shop>/…. */
+    receiptKey: varchar({ length: 120 }),
+    status: paymentStatus().notNull().default("waiting"),
+    submittedBy: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    decidedBy: bigint({ mode: "number" }).references(() => users.id),
+    decidedAt: ts(),
+    /** The reason when rejected, or a staff note. */
+    note: varchar({ length: 300 }),
+    /** For a plan payment: the shop's paid time before and after it was confirmed. */
+    coveredFrom: ts(),
+    coveredUntil: ts(),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    // A transaction number counts once, across all shops (a rejected one may be sent again).
+    // Telebirr and bank together: the same number can't be sent once as each.
+    uniqueIndex("payments_reference_key")
+      .on(t.reference)
+      .where(sql`${t.status} <> 'rejected'`),
+    index("payments_status_idx").on(t.status, t.id),
+    index("payments_shop_idx").on(t.shopId, t.id),
+    index("payments_application_idx").on(t.applicationId),
+    index("payments_ad_idx").on(t.adId),
+    check(
+      "payments_kind_target",
+      // kind::text: the 'ad' value is added in the same migration, so it can't be used as the type yet.
+      sql`(${t.kind} = 'opening' and ${t.applicationId} is not null) or (${t.kind} = 'plan' and ${t.shopId} is not null and ${t.planId} is not null and ${t.months} > 0) or (${t.kind}::text = 'ad' and ${t.shopId} is not null and ${t.adId} is not null)`,
+    ),
+  ],
+);
+
+// ── Reviews (marketplace) ───────────────────────────────────
+// One per delivered order, by its buyer. The shop may reply once; platform staff may hide one.
+export const reviews = pgTable(
+  "reviews",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    orderId: integer()
+      .notNull()
+      .unique()
+      .references(() => orders.id),
+    buyerId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    rating: smallint().notNull(),
+    body: varchar({ length: 1000 }),
+    reply: varchar({ length: 500 }),
+    repliedBy: bigint({ mode: "number" }).references(() => users.id),
+    repliedAt: ts(),
+    hiddenAt: ts(),
+    hiddenBy: bigint({ mode: "number" }).references(() => users.id),
+    hiddenReason: varchar({ length: 300 }),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    check("reviews_rating", sql`${t.rating} between 1 and 5`),
+    index("reviews_shop_idx").on(t.shopId, t.id),
+    // A review's shop is always its order's shop: the database itself now holds this.
+    foreignKey({
+      name: "reviews_order_shop_fk",
+      columns: [t.shopId, t.orderId],
+      foreignColumns: [orders.shopId, orders.id],
+    }),
+  ],
+);
+
+// ── Item alerts (design-renders-2026-12-25/alerts.png) ──────
+// A buyer saves what they're looking for; the bot tells them when a matching item is listed,
+// comes back in stock, or drops below their top price. Up to 10 per buyer, 60 days each.
+export const itemAlerts = pgTable(
+  "item_alerts",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    /** As the buyer typed it, for showing. */
+    label: varchar({ length: 60 }).notNull(),
+    /** normalizeSearch(label): matched against products.search_text like the marketplace search. */
+    words: varchar({ length: 60 }).notNull(),
+    maxPriceSantim: bigint({ mode: "number" }),
+    shopType: varchar({ length: 24 }),
+    area: varchar({ length: 80 }),
+    expiresAt: ts().notNull(),
+    /** When the bot asked "Keep this alert?" (once per period; cleared on renew). */
+    expiryAskedAt: ts(),
+    /** The last bot message for this alert: at most one per Addis Ababa day. */
+    lastMessageAt: ts(),
+    /** When the buyer last opened it: matches after this are "new". */
+    seenAt: ts(),
+    /** Products listed after this are "new" for the alert. Reset when it is edited or started again. */
+    watchFrom: createdAt(),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [index("item_alerts_user_idx").on(t.userId), index("item_alerts_expires_idx").on(t.expiresAt)],
+);
+
+// What each alert last saw of each matching product, so only a change is ever told.
+export const alertItems = pgTable(
+  "alert_items",
+  {
+    alertId: integer()
+      .notNull()
+      .references(() => itemAlerts.id, { onDelete: "cascade" }),
+    productId: integer()
+      .notNull()
+      .references(() => products.id),
+    /** Open shop, active product, in stock, and at or under the top price. */
+    qualifies: boolean().notNull(),
+    inStock: boolean().notNull(),
+    priceSantim: bigint({ mode: "number" }),
+    /** Why it last started to qualify: new | restock | cheaper | existing (there when saved). */
+    reason: varchar({ length: 12 }).notNull(),
+    wasPriceSantim: bigint({ mode: "number" }),
+    matchedAt: ts(),
+    /** Null while a message about it is still owed. */
+    notifiedAt: ts(),
+    /** False while buyers could never see the item since the alert began (shop not yet open). */
+    everListed: boolean().notNull().default(true),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.alertId, t.productId] }),
+    index("alert_items_product_idx").on(t.productId),
+    // The messages still owed, read every two minutes by the sweep.
+    index("alert_items_owed_idx")
+      .on(t.alertId, t.matchedAt)
+      .where(sql`${t.notifiedAt} is null`),
+  ],
+);
+
+// ── Reports (26 December) ───────────────────────────────────
+
+export const REPORT_REASONS = ["fake", "misleading", "scam", "offensive", "other"] as const;
+export const reportReason = pgEnum("report_reason", REPORT_REASONS);
+export const reportStatus = pgEnum("report_status", ["open", "closed"]);
+
+/**
+ * A buyer telling Yene Store that a shop or one of its items looks wrong. Staff read them on the
+ * admin Reports page and close them, hiding the item or pausing the shop when needed. One open
+ * report per person per shop or item.
+ */
+export const reports = pgTable(
+  "reports",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    reporterId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    /** Null when the whole shop is reported. */
+    productId: integer(),
+    reason: reportReason().notNull(),
+    note: varchar({ length: 500 }),
+    status: reportStatus().notNull().default("open"),
+    outcome: varchar({ length: 300 }),
+    closedBy: bigint({ mode: "number" }).references(() => users.id),
+    closedAt: ts(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "reports_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    uniqueIndex("reports_open_product")
+      .on(t.reporterId, t.productId)
+      .where(sql`${t.status} = 'open' and ${t.productId} is not null`),
+    uniqueIndex("reports_open_shop")
+      .on(t.reporterId, t.shopId)
+      .where(sql`${t.status} = 'open' and ${t.productId} is null`),
+    index("reports_list_idx").on(t.status, t.id),
+  ],
+);
+
+// ── Following shops ─────────────────────────────────────────
+// A buyer follows a shop; the bot sends at most one message a day per shop (dedupe key
+// f<shop>:<user>:<Addis day>). The owner sees only the count.
+export const shopFollows = pgTable(
+  "shop_follows",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    userId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    newItems: boolean().notNull().default(true),
+    discounts: boolean().notNull().default(true),
+    reopen: boolean().notNull().default(true),
+    posts: boolean().notNull().default(true),
+    mutedUntil: ts(),
+    /** News up to here was already sent to them. */
+    newsSentAt: ts(),
+    /** When they last opened the shop: the count on their Following list starts here. */
+    seenAt: ts(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("shop_follows_one").on(t.shopId, t.userId), index("shop_follows_user").on(t.userId)],
+);
+
+/** The owner's posts to followers: one a day. */
+export const shopPosts = pgTable(
+  "shop_posts",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    authorId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    /** The Addis Ababa day it was posted on. */
+    day: varchar({ length: 10 }).notNull(),
+    text: varchar({ length: 500 }).notNull(),
+    photoKey: varchar({ length: 120 }),
+    reached: integer().notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("shop_posts_one_a_day").on(t.shopId, t.day)],
+);
+
+/** Whether each followed shop was open when last looked at, to tell followers it opened again. */
+export const shopFollowState = pgTable("shop_follow_state", {
+  shopId: integer()
+    .primaryKey()
+    .references(() => shops.id),
+  open: boolean().notNull(),
+});
+
+/**
+ * Verified badge requests. A shop applies once every rule is met; staff approve or decline.
+ * `numbers` keeps the shop's figures at the moment it applied.
+ */
+export const verifyRequests = pgTable(
+  "verify_requests",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    requestedBy: bigint({ mode: "number" }).references(() => users.id),
+    status: varchar({ length: 12 }).$type<"pending" | "approved" | "declined">().notNull().default("pending"),
+    numbers: jsonb().$type<Record<string, unknown>>().notNull(),
+    decidedAt: ts(),
+    decidedBy: bigint({ mode: "number" }).references(() => users.id),
+    decisionNote: varchar({ length: 500 }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("verify_requests_status", sql`${t.status} in ('pending', 'approved', 'declined')`),
+    uniqueIndex("verify_requests_one_pending")
+      .on(t.shopId)
+      .where(sql`${t.status} = 'pending'`),
+    index("verify_requests_status_id").on(t.status, t.id),
+  ],
+);
+
+// ── Ads (approved design 25 Dec, ads.png) ────────────────────
+
+/**
+ * Paid places on the Yene Store pages only (never inside a shop): a home banner, the top search
+ * result for words the shop chose, and one card among the new listings. A shop's ad is paid like
+ * the plan (a payments row of kind 'ad') and runs only after staff approve it. Yene Store's own
+ * banners and another company's (agreed with Yene Store) have no shop and no payment row.
+ */
+export const ads = pgTable(
+  "ads",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    place: varchar({ length: 10 }).$type<"banner" | "search" | "listing">().notNull(),
+    /** Null for Yene Store's own banner or another company's. */
+    shopId: integer().references(() => shops.id),
+    /** One product, or null for the whole shop. */
+    productId: integer(),
+    /** Another company's name (a banner from Yene Store staff); null for Yene Store or a shop. */
+    sponsor: varchar({ length: 60 }),
+    /** A company banner: where a tap goes, a t.me link (checked). */
+    linkUrl: varchar({ length: 200 }),
+    /** Top of search: the words, lower case. */
+    words: text().array(),
+    /** Banner picture, in the public bucket (s/<shop>/ad/… or s/0/ad/… for staff banners). */
+    pictureKey: varchar({ length: 120 }),
+    /** Whole days, kept for ads bought by the day (null for a length that isn't whole days). */
+    days: smallint(),
+    /** How long it runs, in minutes (15 minutes to 90 days). */
+    minutes: integer().notNull(),
+    /** The start the owner chose; null = as soon as approved. A later approval starts it then. */
+    wantStartAt: ts(),
+    /** What the ad costs (0 for Yene Store's own or a free company banner). */
+    priceSantim: bigint({ mode: "number" }).notNull().default(0),
+    status: varchar({ length: 10 })
+      .$type<"waiting" | "approved" | "rejected" | "stopped">()
+      .notNull()
+      .default("waiting"),
+    startsAt: ts(),
+    endsAt: ts(),
+    decidedBy: bigint({ mode: "number" }).references(() => users.id),
+    decidedAt: ts(),
+    /** Rejection or stop reason, shown to the owner. */
+    note: varchar({ length: 300 }),
+    seen: integer().notNull().default(0),
+    tapped: integer().notNull().default(0),
+    ordered: integer().notNull().default(0),
+    /** When the owner was told the ad ended (with its numbers); null until then. */
+    endToldAt: ts(),
+    /** When the owner was told a scheduled ad started; set at approval when it starts at once. */
+    startToldAt: ts(),
+    createdBy: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    check("ads_place", sql`${t.place} in ('banner', 'search', 'listing')`),
+    check("ads_status", sql`${t.status} in ('waiting', 'approved', 'rejected', 'stopped')`),
+    check("ads_days", sql`${t.days} between 1 and 90`),
+    check("ads_minutes", sql`${t.minutes} between 15 and 129600`),
+    check("ads_price", sql`${t.priceSantim} >= 0`),
+    check("ads_banner_picture", sql`${t.place} <> 'banner' or ${t.pictureKey} is not null`),
+    check("ads_search_words", sql`${t.place} <> 'search' or cardinality(${t.words}) between 1 and 5`),
+    check("ads_no_shop_banner", sql`${t.shopId} is not null or ${t.place} = 'banner'`),
+    check("ads_product_shop", sql`${t.productId} is null or ${t.shopId} is not null`),
+    check(
+      "ads_running_dates",
+      sql`${t.status} <> 'approved' or (${t.startsAt} is not null and ${t.endsAt} > ${t.startsAt})`,
+    ),
+    foreignKey({
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+      name: "ads_product_fk",
+    }),
+    index("ads_shop_idx").on(t.shopId, t.id),
+    index("ads_status_idx").on(t.status, t.id),
+    index("ads_live_idx")
+      .on(t.place, t.endsAt)
+      .where(sql`${t.status} = 'approved'`),
+    index("ads_picture_idx").on(t.pictureKey),
+  ],
+);
+
+/** Who saw an ad, once per person per Addis day (for "Saw it"). */
+export const adSeen = pgTable(
+  "ad_seen",
+  {
+    adId: integer()
+      .notNull()
+      .references(() => ads.id, { onDelete: "cascade" }),
+    userId: bigint({ mode: "number" }).notNull(),
+    day: varchar({ length: 10 }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.adId, t.userId, t.day] })],
+);
+
+/** Who tapped an ad, and when last (for "Tapped" and "Ordered after tapping", 7 days). */
+export const adTaps = pgTable(
+  "ad_taps",
+  {
+    adId: integer()
+      .notNull()
+      .references(() => ads.id, { onDelete: "cascade" }),
+    userId: bigint({ mode: "number" }).notNull(),
+    shopId: integer(),
+    tappedAt: createdAt(),
+    /** This person ordered from the shop after tapping, while the ad ran (counted once). */
+    ordered: boolean().notNull().default(false),
+  },
+  (t) => [
+    primaryKey({ columns: [t.adId, t.userId] }),
+    index("ad_taps_user_idx").on(t.userId, t.shopId, t.tappedAt),
+  ],
+);
+
+/**
+ * A buyer's request about an item from an "ask" shop (cars, rentals, houses: kinds.png K3–K5):
+ * the shop calls them back. The item's name and price are copied, so the request still reads
+ * right if the item changes. The buyer's name and phone are read from users when shown.
+ */
+export const requests = pgTable(
+  "requests",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    productId: integer().notNull(),
+    buyerUserId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    /** The buyer's short name and phone as they were when asking (a later change isn't shown). */
+    buyerName: varchar({ length: 200 }),
+    phone: varchar({ length: 16 }),
+    productName: varchar({ length: 120 }).notNull(),
+    priceSantim: bigint({ mode: "number" }).notNull(),
+    priceUnit: varchar({ length: 8 }).$type<"item" | "day" | "month">().notNull(),
+    message: varchar({ length: 500 }),
+    fromDate: date({ mode: "string" }),
+    toDate: date({ mode: "string" }),
+    visitDate: date({ mode: "string" }),
+    days: smallint(),
+    totalSantim: bigint({ mode: "number" }),
+    status: varchar({ length: 8 }).$type<"new" | "handled">().notNull().default("new"),
+    createdAt: createdAt(),
+    handledAt: ts(),
+    handledBy: bigint({ mode: "number" }),
+  },
+  (t) => [
+    foreignKey({
+      name: "requests_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    check("requests_status", sql`status in ('new', 'handled')`),
+    check("requests_range", sql`to_date is null or (from_date is not null and to_date >= from_date)`),
+    index("requests_shop_idx").on(t.shopId, t.status, t.createdAt),
+    index("requests_buyer_idx").on(t.buyerUserId, t.createdAt),
+  ],
+);
+
+// ── For you (foryou.png) ─────────────────────────────────────
+// What a buyer opened and searched for at Yene Store, kept 90 days, only while "Personalised for
+// me" is on. Follows and orders are read from their own tables. Never shown to shops.
+export const interestEvents = pgTable(
+  "interest_events",
+  {
+    id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    userId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    kind: varchar({ length: 8 }).$type<"view" | "search">().notNull(),
+    shopId: integer().references(() => shops.id),
+    productId: integer(),
+    /** The search words, already normalised. */
+    words: varchar({ length: 60 }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "interest_events_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    check("interest_events_kind", sql`kind in ('view', 'search')`),
+    index("interest_events_user_idx").on(t.userId, t.createdAt),
+    index("interest_events_time_idx").on(t.createdAt),
+  ],
+);
+
+/** "Not interested" (an item) and "Show fewer from this shop": kept 90 days, like the history. */
+export const interestHides = pgTable(
+  "interest_hides",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => users.id),
+    kind: varchar({ length: 8 }).$type<"item" | "shop">().notNull(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    productId: integer(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "interest_hides_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    check(
+      "interest_hides_kind",
+      sql`(kind = 'item' and product_id is not null) or (kind = 'shop' and product_id is null)`,
+    ),
+    index("interest_hides_user_idx").on(t.userId, t.createdAt),
+    index("interest_hides_time_idx").on(t.createdAt),
+  ],
+);
