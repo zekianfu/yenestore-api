@@ -54,6 +54,19 @@ const schema = z.object({
   /** How the bot gets updates: webhook (production), polling (local phone tests) or off. */
   BOT_MODE: z.enum(["webhook", "polling", "off"]).default("off"),
 
+  /**
+   * One-time: the Telegram id to make super admin on a fresh database, only while there is no
+   * super admin at all (src/services/first-admin.ts). Remove it once that person is in.
+   */
+  FIRST_SUPER_ADMIN: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z
+      .string()
+      .regex(/^[1-9]\d{0,14}$/, "a Telegram id (digits only)")
+      .transform(Number)
+      .optional(),
+  ),
+
   /** Signs the API's own session tokens. openssl rand -hex 32 */
   SESSION_SECRET: z.string().min(32, "must be at least 32 characters"),
 

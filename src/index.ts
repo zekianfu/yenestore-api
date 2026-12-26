@@ -7,6 +7,7 @@ import { alert, alertsOn, errorWords } from "./lib/alerts";
 import { startRunner } from "./jobs/runner";
 import { log, setErrorListener } from "./lib/logger";
 import { attachWebhookBot } from "./routes/telegram";
+import { grantFirstSuperAdmin } from "./services/first-admin";
 
 // Every error line also goes to the alert list (each kind at most once per 15 minutes).
 setErrorListener((msg, fields) => {
@@ -31,6 +32,35 @@ if (env.BOT_MODE === "webhook") {
 // The Open button in the bot's chat: only by the real server (webhook), so a phone test with
 // polling never leaves its temporary address on the button for everyone.
 if (env.BOT_MODE === "webhook" && telegramOnline) void showOpenButton(bot.api);
+
+// FIRST_SUPER_ADMIN: tried now, then every minute until it is done or not needed (the person may
+// open the Mini App for the first time after this server started).
+let firstAdminTimer: NodeJS.Timeout | undefined;
+if (env.FIRST_SUPER_ADMIN) {
+  const id = env.FIRST_SUPER_ADMIN;
+  let waitingLogged = false;
+  const tryGrant = async () => {
+    try {
+      const result = await grantFirstSuperAdmin(id);
+      if (result === "no_account") {
+        if (!waitingLogged) log.info("FIRST_SUPER_ADMIN: waiting for that person to open the Mini App once");
+        waitingLogged = true;
+        return;
+      }
+      clearInterval(firstAdminTimer);
+      log.info(
+        result === "granted"
+          ? "FIRST_SUPER_ADMIN: made super admin; remove the setting now"
+          : "FIRST_SUPER_ADMIN: a super admin already exists, nothing done; remove the setting",
+      );
+    } catch (err) {
+      log.error("FIRST_SUPER_ADMIN failed", { err });
+    }
+  };
+  firstAdminTimer = setInterval(() => void tryGrant(), 60_000);
+  firstAdminTimer.unref();
+  void tryGrant();
+}
 
 const stopRunner = env.JOBS_ENABLED ? startRunner(telegramOnline ? bot.api : null) : async () => {};
 
@@ -61,6 +91,7 @@ async function shutdown(signal: string) {
   const force = setTimeout(() => process.exit(1), 25_000);
   force.unref();
   if (env.BOT_MODE === "polling" && bot.isRunning()) await bot.stop();
+  clearInterval(firstAdminTimer);
   await new Promise<void>((resolve) => server.close(() => resolve()));
   await stopRunner();
   await sql.end({ timeout: 5 });
