@@ -3,7 +3,7 @@
  *
  * Every visitor gets the same page, people and search engines alike (no redirect, no cloaking),
  * ending in "Open in Telegram". English at the plain address, Amharic at ?hl=am, linked to each
- * other. Each page carries schema.org data (JSON-LD) so search engines and AI tools can read the
+ * other (with no ?hl, a phone set to Amharic gets Amharic: routes/short.ts). Each page carries schema.org data (JSON-LD) so search engines and AI tools can read the
  * shop, its items and their prices exactly.
  *
  * Built only from values escaped here, so a shop's name can never become markup. The pages run
@@ -53,19 +53,18 @@ const W = {
     am: "ሱቆች በቴሌግራም። በጥቂት ንክኪዎች ይዘዙ፣ ሲደርስ ይክፈሉ።",
   },
   motto: { en: "Breaking the limits", am: "ገደቡን መስበር" },
-  badge: { en: "A marketplace inside Telegram", am: "በቴሌግራም ውስጥ ያለ ገበያ" },
-  heroA: { en: "Ethiopia's shops,", am: "የኢትዮጵያ ሱቆች፣" },
-  heroB: { en: "inside Telegram.", am: "በቴሌግራም ውስጥ።" },
+  heroA: { en: "Shop without", am: "ያለ ገደብ" },
+  heroB: { en: "limits.", am: "ይገበዩ።" },
   feats: {
     en: [
       ["Cash on delivery", "Pay when it arrives"],
       ["No app to install", "Opens in Telegram"],
-      ["Own shop link", "Share it anywhere"],
+      ["Delivery or pickup", "Your choice"],
     ],
     am: [
       ["ሲደርስ ክፍያ", "ሲደርስ ይክፈሉ"],
       ["መተግበሪያ አያስፈልግም", "በቴሌግራም ይከፈታል"],
-      ["የራስ ሱቅ ሊንክ", "በየትኛውም ቦታ ያጋሩት"],
+      ["ማድረስ ወይም መውሰድ", "እርስዎ ይመርጣሉ"],
     ],
   },
   cashOnDelivery: { en: "Cash on delivery", am: "ሲደርስ ክፍያ" },
@@ -73,13 +72,13 @@ const W = {
   statItems: { en: "items on sale", am: "ለሽያጭ የቀረቡ ዕቃዎች" },
   statKinds: { en: "kinds of shop", am: "የሱቅ ዓይነቶች" },
   heroLede: {
-    en: "Every shop has its own link. Order in a few taps, no app to install, and pay cash when it arrives.",
-    am: "እያንዳንዱ ሱቅ የራሱ ሊንክ አለው። መተግበሪያ ሳይጭኑ በጥቂት ንክኪዎች ይዘዙ፣ ሲደርስ በጥሬ ገንዘብ ይክፈሉ።",
+    en: "From Merkato to Bole: phones, clothes, cars and houses, right inside Telegram. Nothing to install, pay when it arrives.",
+    am: "ከመርካቶ እስከ ቦሌ፣ ስልኮች፣ አልባሳት፣ መኪኖችና ቤቶች በቴሌግራም ውስጥ። ምንም መተግበሪያ አይጫኑ፣ ሲደርስ ይክፈሉ።",
   },
   kindsTitle: { en: "One place for every kind of shop", am: "ለሁሉም ዓይነት ሱቅ አንድ ቦታ" },
   kindsText: {
-    en: "Shops of every kind open here, each with its own link.",
-    am: "የሁሉም ዓይነት ሱቆች እዚህ ይከፈታሉ፤ እያንዳንዱ የራሱ ሊንክ አለው።",
+    en: "Shops of every kind open here.",
+    am: "የሁሉም ዓይነት ሱቆች እዚህ ይከፈታሉ።",
   },
   newItems: { en: "New in shops", am: "በሱቆች አዲስ" },
   allQuestions: { en: "All questions", am: "ሁሉም ጥያቄዎች" },
@@ -98,12 +97,12 @@ const W = {
   howItWorks: { en: "How it works", am: "እንዴት ይሠራል" },
   steps: {
     en: [
-      "Open a shop's link: it opens inside Telegram, no app to install.",
+      "Open a shop: it opens inside Telegram, no app to install.",
       "Pick what you want and order in a few taps.",
       "The shop confirms and delivers, or you pick it up. Pay cash when it arrives.",
     ],
     am: [
-      "የሱቁን ሊንክ ይክፈቱ፤ በቴሌግራም ውስጥ ይከፈታል፣ መተግበሪያ መጫን አያስፈልግም።",
+      "ሱቁን ይክፈቱ፤ በቴሌግራም ውስጥ ይከፈታል፣ መተግበሪያ መጫን አያስፈልግም።",
       "የሚፈልጉትን ይምረጡና በጥቂት ንክኪዎች ይዘዙ።",
       "ሱቁ ያረጋግጣል፣ ያደርሳል ወይም እርስዎ ይወስዳሉ። ሲደርስ በጥሬ ገንዘብ ይክፈሉ።",
     ],
@@ -111,8 +110,8 @@ const W = {
   shopsOn: { en: "Shops on Yene Store", am: "በየኔ ስቶር ያሉ ሱቆች" },
   forSellers: { en: "Have a shop?", am: "ሱቅ አለዎት?" },
   forSellersText: {
-    en: "Open your own shop inside Telegram in minutes: your own link, orders and cash on delivery.",
-    am: "የራስዎን ሱቅ በቴሌግራም ውስጥ በደቂቃዎች ይክፈቱ፤ የራስዎ ሊንክ፣ ትዕዛዞች እና ሲደርስ ክፍያ።",
+    en: "Open your own shop inside Telegram in minutes, take orders and get paid cash on delivery.",
+    am: "የራስዎን ሱቅ በቴሌግራም ውስጥ በደቂቃዎች ይክፈቱ፣ ትዕዛዞችን ይቀበሉ፣ ሲደርስ በጥሬ ገንዘብ ይከፈልዎታል።",
   },
   items: { en: "Items", am: "ዕቃዎች" },
   noItems: { en: "No items on sale yet.", am: "እስካሁን ለሽያጭ የቀረበ ዕቃ የለም።" },
@@ -153,14 +152,14 @@ const W = {
   applyWhat: { en: "What you get", am: "የሚያገኙት" },
   applyPoints: {
     en: [
-      "Your own shop link, QR code and a ready post to share.",
+      "A QR code and a ready post to share your shop.",
       "Products with photos, prices, versions and stock.",
       "Orders and messages in Telegram, delivery or pickup, cash on delivery.",
       "Followers, reviews and a verified badge as your shop grows.",
       "Phones, clothes and general shops, and cars, rentals and houses where buyers ask you first.",
     ],
     am: [
-      "የራስዎ የሱቅ ሊንክ፣ QR ኮድ እና ለማጋራት የተዘጋጀ ፖስት።",
+      "ሱቅዎን ለማጋራት QR ኮድ እና የተዘጋጀ ፖስት።",
       "ምርቶች ከፎቶ፣ ዋጋ፣ ዓይነቶች እና ክምችት ጋር።",
       "ትዕዛዞች እና መልዕክቶች በቴሌግራም፣ ማድረስ ወይም መውሰድ፣ ሲደርስ ክፍያ።",
       "ሱቅዎ ሲያድግ ተከታዮች፣ ግምገማዎች እና የተረጋገጠ ባጅ።",
@@ -193,11 +192,11 @@ export const FAQ: Record<Hl, { q: string; a: string }[]> = {
   en: [
     {
       q: "What is Yene Store?",
-      a: "A marketplace inside Telegram. Shops in Ethiopia open their own shop with its own link, and buyers order from it without installing an app.",
+      a: "Shops in Ethiopia open their own shop inside Telegram, and buyers order from it without installing an app.",
     },
     {
       q: "How do I buy?",
-      a: "Open a shop's link or Yene Store in Telegram, pick what you want and place the order. The shop confirms it, then delivers it or has it ready for you to pick up.",
+      a: "Open a shop or Yene Store in Telegram, pick what you want and place the order. The shop confirms it, then delivers it or has it ready for you to pick up.",
     },
     {
       q: "How do I pay?",
@@ -231,11 +230,11 @@ export const FAQ: Record<Hl, { q: string; a: string }[]> = {
   am: [
     {
       q: "የኔ ስቶር ምንድን ነው?",
-      a: "በቴሌግራም ውስጥ የሚሠራ ገበያ ነው። በኢትዮጵያ ያሉ ሱቆች የራሳቸው ሊንክ ያለው ሱቅ ይከፍታሉ፣ ገዢዎችም መተግበሪያ ሳይጭኑ ያዝዛሉ።",
+      a: "በኢትዮጵያ ያሉ ሱቆች የራሳቸውን ሱቅ ይከፍታሉ፣ ገዢዎችም መተግበሪያ ሳይጭኑ ያዝዛሉ።",
     },
     {
       q: "እንዴት እገዛለሁ?",
-      a: "የሱቁን ሊንክ ወይም የኔ ስቶርን በቴሌግራም ይክፈቱ፣ የሚፈልጉትን ይምረጡና ይዘዙ። ሱቁ ያረጋግጣል፣ ከዚያም ያደርሳል ወይም እንዲወስዱት ያዘጋጃል።",
+      a: "ሱቁን ወይም የኔ ስቶርን በቴሌግራም ይክፈቱ፣ የሚፈልጉትን ይምረጡና ይዘዙ። ሱቁ ያረጋግጣል፣ ከዚያም ያደርሳል ወይም እንዲወስዱት ያዘጋጃል።",
     },
     {
       q: "እንዴት እከፍላለሁ?",
@@ -326,7 +325,7 @@ export const MARK_PATH =
 export const markSvg = (size: number, inverted = false) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="50" fill="${inverted ? "#ffffff" : "#111111"}"/><path fill="${inverted ? "#000000" : "#ffffff"}" fill-rule="evenodd" transform="scale(0.1953125)" d="${MARK_PATH}"/></svg>`;
 
-const button = (href: string, text: string, kind: "primary" | "plain" | "white" = "primary") =>
+const button = (href: string, text: string, kind: "primary" | "plain" | "white" | "light" = "primary") =>
   `<a class="btn ${kind}" href="${e(href)}">${e(text)}</a>`;
 
 /** JSON-LD as a data block: "<" escaped so a value can never close the tag. */
@@ -347,7 +346,6 @@ img{display:block;max-width:100%}
 .top .wrap{display:flex;align-items:center;gap:16px;height:60px}
 .brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:700;font-size:18px;letter-spacing:-.01em;white-space:nowrap}
 .top nav{margin-left:auto;display:flex;align-items:center;gap:16px;font-size:15px}
-.lang a{color:var(--grey)}.lang a.on{color:var(--ink);font-weight:600}.lang a+a{margin-left:12px}
 .pill{background:var(--ink);color:#fff;padding:8px 16px;border-radius:999px;font-weight:600;font-size:15px;white-space:nowrap}
 @media(max-width:560px){.top .pill{display:none}.brand span{font-size:17px}}
 main{display:block}
@@ -370,29 +368,51 @@ p{margin:0 0 12px}
 .panel{position:relative;background:#fff;overflow:hidden;padding:64px 0 72px}
 @media(min-width:900px) and (min-height:700px){.panel{position:sticky;top:60px;height:calc(100vh - 60px);min-height:640px;display:flex;align-items:center;padding:0}.panel>.wrap{width:100%}}
 .count{position:absolute;right:28px;bottom:26px;font-size:15px;color:var(--grey);letter-spacing:.04em}.count b{color:var(--ink);font-size:22px}
-.badge{display:inline-flex;align-items:center;gap:8px;background:var(--fog);border-radius:999px;padding:7px 14px;font-size:14px;font-weight:600}
-.badge i{width:8px;height:8px;border-radius:50%;background:var(--blue)}
-.p1{background:#f5f5f7}
-.p1 .wrap{display:grid;grid-template-columns:1fr;gap:40px;align-items:center}
-@media(min-width:900px){.p1 .wrap{grid-template-columns:1.05fr .95fr}}
-.p1 h1{margin:18px 0 18px;font-size:clamp(44px,5.8vw,84px);line-height:.95;letter-spacing:-.045em}
-.p1 h1 .a{display:block;text-transform:uppercase}
-.p1 h1 .b{display:block;color:var(--blue);font-weight:300;font-style:italic;letter-spacing:-.03em}
-html[lang=am] .p1 h1{font-size:clamp(40px,6vw,78px);line-height:1.15;letter-spacing:0}
-html[lang=am] .p1 h1 .b{font-style:normal;font-weight:600}
-.feats{list-style:none;padding:0;margin:22px 0 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-width:520px}
-.feats li{background:#fff;border-radius:18px;padding:14px;font-size:13px;line-height:1.3;color:var(--grey)}
-.feats .ic{display:block;color:var(--ink);margin-bottom:10px}.feats b{display:block;color:var(--ink);font-size:14px;margin-bottom:2px}
-.p1-pic{position:relative;justify-self:center;width:min(400px,86vw)}
-.ghost{position:absolute;width:150%;max-width:none;left:-25%;top:-14%;opacity:.13;filter:grayscale(1);border-radius:40px;pointer-events:none}
-.big,.front,.cross{position:relative;display:block;border-radius:32px;overflow:hidden;background:var(--fog);color:var(--ink)}
-.big{aspect-ratio:4/5;max-height:calc(100vh - 160px);margin:0 auto}.big img,.front img,.cross img{width:100%;height:100%;object-fit:cover}
+/* Home top: the woman cut out in front of a giant YENE STORE (owner, 27 Dec, after AURA/NOXER). */
+.hx{background:#f5f5f7;padding:28px 20px 32px;display:flex;flex-direction:column}
+.hx-giant{order:1;position:relative;margin:8px 0 0;font-size:29vw;font-weight:900;line-height:.78;letter-spacing:-.065em;color:var(--ink);user-select:none}
+.hx-giant span{display:block}.hx-giant span+span{color:var(--blue)}
+.hx-giant{display:none}
+.hx-fit{order:1;display:block;width:100%;height:min(112vw,620px);margin-top:6px;overflow:visible;user-select:none}
+.hx-fit text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;font-size:62px;font-weight:900;fill:var(--ink)}.hx-fit text.b{fill:var(--blue)}
+.hx-girl{order:2;position:relative;z-index:2;display:block;width:82vw;max-width:440px;height:auto;margin:calc(-1 * min(92vw,510px)) auto 0;pointer-events:none}
+.hx-l{order:3;position:relative;z-index:3;margin-top:26px}
+.hx h1{margin:0 0 12px;font-size:34px;line-height:1.04;letter-spacing:-.04em;font-weight:800}
+.hx h1 span{display:block}.hx h1 .b{color:var(--blue)}
+html[lang=am] .hx h1{letter-spacing:0;line-height:1.22}
+/* YENE STORE is Latin in both languages: keep its tight spacing on the Amharic page too. */
+html[lang=am] .hx-giant{letter-spacing:-.065em;line-height:.8}
+html[lang=am] .giant{letter-spacing:-.06em;line-height:.9}
+.hx-lede{margin:0;color:var(--grey);font-size:16px;line-height:1.5;max-width:400px}
+.hx .btns{margin:20px 0 10px}
+.hx .get{margin:0}
+.btn.light{background:#fff;color:var(--ink)}
+.hx-cards{order:4;position:relative;z-index:3;list-style:none;margin:22px 0 0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.hx-cards li{background:#fff;border-radius:18px;padding:12px;font-size:13px;line-height:1.3;color:var(--grey)}
+.hx-cards .ic{display:block;width:22px;height:22px;color:var(--blue);margin-bottom:8px}
+.hx-cards b{display:block;color:var(--ink);font-size:14px;margin-bottom:2px}
+.hx .count{display:none}
+@media(min-width:900px){
+.panel.hx{display:block;padding:0;height:clamp(680px,calc(100vh - 60px),980px)}
+.hx-fit{display:none}
+.hx-giant{display:block;position:absolute;left:0;right:0;bottom:max(43%,390px);margin:0;text-align:center;font-size:clamp(90px,16.2vw,250px);line-height:.8;white-space:nowrap;z-index:1}
+.hx-giant span{display:inline}
+html[lang=am] .hx-giant{bottom:max(43%,430px)}
+.hx-girl{position:absolute;left:52%;bottom:0;transform:translateX(-50%);height:min(94%,880px);width:auto;max-width:none;margin:0}
+.hx-l{position:absolute;left:max(24px,calc((100vw - 1120px) / 2 + 24px));bottom:40px;max-width:440px;margin:0}
+.hx h1{font-size:clamp(30px,3vw,44px)}
+.hx-cards{position:absolute;right:max(24px,calc((100vw - 1120px) / 2 + 24px));bottom:40px;width:240px;margin:0;grid-template-columns:1fr;gap:10px}
+.hx-cards li{display:grid;grid-template-columns:auto 1fr;column-gap:12px;align-items:center;padding:14px 16px}
+.hx-cards .ic{grid-row:1 / 3;margin:0}.hx-cards b{margin:0}
+.hx .count{display:block;top:28px;bottom:auto;right:max(24px,calc((100vw - 1120px) / 2 + 24px))}
+}
+@media(min-width:900px) and (max-width:1199px){.hx-l{max-width:340px}.hx-girl{left:54%}}
+.front,.cross{position:relative;display:block;border-radius:32px;overflow:hidden;background:var(--fog);color:var(--ink)}
+.front img,.cross img{width:100%;height:100%;object-fit:cover}
 .tag{position:absolute;left:14px;bottom:14px;right:14px;background:#fff;border-radius:16px;padding:10px 14px;font-size:14px;font-weight:600;display:flex;justify-content:space-between;gap:10px}
 .tag b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nopic{display:flex;align-items:center;justify-content:center;background:var(--fog)}
 .nopic svg{width:42%;height:auto}
-.script{position:absolute;right:-6px;top:-20px;font-style:italic;font-weight:300;font-size:clamp(26px,3vw,40px);color:var(--blue);transform:rotate(-8deg);white-space:nowrap}
-html[lang=am] .script{font-style:normal;font-weight:600}
 .band{background:var(--ink);color:#fff;overflow:hidden;padding:28px 0;position:relative;z-index:1}
 .band .track{display:flex;width:max-content;animation:roll 46s linear infinite}
 .band .run{display:flex;align-items:center;gap:.42em;padding-right:.42em;font-size:clamp(46px,8vw,108px);font-weight:800;letter-spacing:-.035em;line-height:1.1;white-space:nowrap}
@@ -405,7 +425,7 @@ html[lang=am] .script{font-style:normal;font-weight:600}
 .words{display:flex;flex-wrap:wrap;gap:0 .3em;font-size:clamp(44px,6.2vw,100px);font-weight:800;letter-spacing:-.05em;line-height:.95;text-transform:uppercase}
 html[lang=am] .words{letter-spacing:0;line-height:1.2;font-size:clamp(38px,5.6vw,88px)}
 .words span{white-space:normal}
-@media(max-width:600px){.words{font-size:clamp(34px,10vw,54px)}.words span{white-space:normal}.ghost{display:none}.script{right:8px;top:-14px}}.words span:nth-child(3n+2){color:var(--blue)}.words span:nth-child(3n){color:var(--soft)}
+@media(max-width:600px){.words{font-size:clamp(34px,10vw,54px)}.words span{white-space:normal}}.words span:nth-child(3n+2){color:var(--blue)}.words span:nth-child(3n){color:var(--soft)}
 .front{width:min(300px,62vw);aspect-ratio:3/4;margin:28px auto 0;transform:rotate(-4deg)}
 @media(min-width:900px){.front{position:absolute;right:24px;top:50%;margin:0;transform:translateY(-50%) rotate(-4deg);width:min(280px,22vw)}.p2 .words{max-width:calc(100% - min(280px,22vw) - 40px)}}
 .p2-foot{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-top:30px;font-weight:600}
@@ -445,6 +465,12 @@ html[lang=am] .say{letter-spacing:0;line-height:1.25}
 .sell{list-style:none;padding:0;margin:0;display:grid;gap:10px}
 .sell li{display:flex;gap:14px;align-items:center;background:#fff;border-radius:18px;padding:16px 18px;font-size:16px}
 .sell .ic{flex:none;color:var(--blue)}
+/* Home seller section: the bag, parcel and phone rise out of YENE ST◯RE (after SUNNOVA). */
+.panel.sx{position:relative;height:auto;min-height:0;display:block;padding:72px 0 64px}
+.sx .giant{position:relative;z-index:1;margin:0}
+.sx-bag{position:relative;z-index:2;display:block;width:min(780px,100%);height:auto;margin:-6vw auto 0}
+.sx .p5-row{margin-top:36px}
+@media(min-width:900px){.panel.sx{padding:90px 0 72px}.sx-bag{margin-top:-3.2vw}}
 .qa-wrap{padding-top:96px;padding-bottom:96px;position:relative;background:#fff;z-index:1}
 .qa{max-width:46em}
 .qa h2{font-size:clamp(30px,4vw,46px);letter-spacing:-.035em;font-weight:800;margin:0 0 14px}
@@ -522,7 +548,6 @@ function layout(p: LayoutInput): Page {
   const { ctx } = p;
   const hl = ctx.hl;
   const self = p.path ? pageUrl(ctx, p.path, hl) : null;
-  const alt = (h: Hl) => (p.path ? pageUrl(ctx, p.path, h) : pageUrl(ctx, "/", h));
   const head = [
     `<meta charset="utf-8">`,
     `<meta name="viewport" content="width=device-width, initial-scale=1">`,
@@ -558,8 +583,7 @@ ${head.join("\n")}
 <body>
 <header class="top"><div class="wrap">
 <a class="brand" href="${e(pageUrl(ctx, "/", hl))}">${markSvg(30)}<span>${e(siteName(hl))}</span></a>
-<nav><span class="lang"><a class="${hl === "en" ? "on" : ""}" href="${e(alt("en"))}" hreflang="en">English</a><a class="${hl === "am" ? "on" : ""}" href="${e(alt("am"))}" hreflang="am">አማርኛ</a></span>
-<a class="pill" href="${e(pageUrl(ctx, "/apply", hl))}">${e(W.openYourShop[hl])}</a></nav>
+<nav><a class="pill" href="${e(pageUrl(ctx, "/apply", hl))}">${e(W.openYourShop[hl])}</a></nav>
 </div></header>
 <main${p.full ? "" : ' class="page"'}>
 ${p.body}
@@ -636,7 +660,6 @@ export interface HomeData {
 const ICON = {
   cash: `<path d="M3 7h18v10H3z"/><circle cx="12" cy="12" r="2.6"/><path d="M6.5 10v4M17.5 10v4"/>`,
   phone: `<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>`,
-  link: `<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>`,
   qr: `<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3M21 14v7h-7"/>`,
   box: `<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/>`,
   chat: `<path d="M4 5h16v11H9l-5 4z"/>`,
@@ -647,12 +670,33 @@ const icon = (k: keyof typeof ICON) =>
 const counter = (n: number, of: number) =>
   `<span class="count" aria-hidden="true"><b>${String(n).padStart(2, "0")}</b> / ${String(of).padStart(2, "0")}</span>`;
 
-/** The motto rolling across a black band: decoration only (the motto is also in the footer). */
-const mottoBand = () => {
-  const run = `<span class="run"><span>${e(W.motto.en)}</span>${markSvg(80, true)}<span class="am">${e(
-    W.motto.am,
-  )}</span>${markSvg(80, true)}</span>`;
+/**
+ * The kinds of shop rolling across a black band, in the page's language (owner, 27 Dec: kinds in
+ * place of the motto). Decoration only: the same kinds are listed in the next section. The motto
+ * when no kind is open yet.
+ */
+const kindsBand = (kinds: { en: string; am: string }[], hl: Hl) => {
+  const words = kinds.length ? kinds.map((k) => k[hl] || k.en) : [W.motto[hl]];
+  const run = `<span class="run">${words
+    .map((w) => `<span${hl === "am" ? ' class="am"' : ""}>${e(w)}</span>${markSvg(80, true)}`)
+    .join("")}</span>`;
   return `<div class="band" aria-hidden="true"><div class="track">${run}${run}${run}${run}</div></div>`;
+};
+
+/** The home page's own pictures, served from /_w/ (routes/short.ts). */
+const WEB_PICS = {
+  girl: {
+    alt: {
+      en: "A woman in a white and blue habesha dress shopping on her phone",
+      am: "ነጭና ሰማያዊ የሀበሻ ቀሚስ የለበሰች ሴት በስልኳ ስትገበያይ",
+    },
+  },
+  bag: {
+    alt: {
+      en: "A Yene Store bag, a parcel and a phone showing a shop",
+      am: "የየኔ ስቶር ቦርሳ፣ እሽግ እና ሱቅ የሚያሳይ ስልክ",
+    },
+  },
 };
 
 const itemCard = (ctx: PageCtx, shopCode: string, i: ItemCardData, by?: string) =>
@@ -679,20 +723,21 @@ export function homePage(ctx: PageCtx, d: HomeData, image: string): Page {
   const N = 5;
   const kinds = d.kinds.length ? d.kinds : [];
   const body = `
-<section class="panel p1"><div class="wrap">
-<div class="p1-text">
-<span class="badge"><i></i>${e(W.badge[hl])}</span>
-<h1><span class="a">${e(W.heroA[hl])}</span> <span class="b">${e(W.heroB[hl])}</span></h1>
-<p class="lede">${e(W.heroLede[hl])}</p>
-<div class="btns">${button(tg, W.openTelegram[hl])}${button(pageUrl(ctx, "/apply", hl), W.openYourShop[hl], "plain")}</div>
+<section class="panel p1 hx" aria-labelledby="hx-h">
+<p class="hx-giant disp" aria-hidden="true"><span>YENE</span> <span>STORE</span></p>
+<svg class="hx-fit" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false"><text x="0" y="47" textLength="100" lengthAdjust="spacingAndGlyphs">YENE</text><text class="b" x="0" y="99" textLength="100" lengthAdjust="spacingAndGlyphs">STORE</text></svg>
+<img class="hx-girl" src="/_w/girl-1000.webp" srcset="/_w/girl-600.webp 600w, /_w/girl-1000.webp 881w" sizes="(min-width:900px) 620px, 82vw" width="881" height="1265" fetchpriority="high" alt="${e(WEB_PICS.girl.alt[hl])}">
+<div class="hx-l">
+<h1 id="hx-h"><span class="a">${e(W.heroA[hl])}</span> <span class="b">${e(W.heroB[hl])}</span></h1>
+<p class="hx-lede">${e(W.heroLede[hl])}</p>
+<div class="btns">${button(tg, W.openTelegram[hl])}${button(pageUrl(ctx, "/apply", hl), W.openYourShop[hl], "light")}</div>
 <p class="get"><a href="${e(GET_TELEGRAM)}">${e(W.getApp[hl])}</a></p>
-<ul class="feats">${(["cash", "phone", "link"] as const)
+</div>
+<ul class="hx-cards">${(["cash", "phone", "box"] as const)
     .map((k, n) => `<li>${icon(k)}<b>${e(W.feats[hl][n]![0])}</b><span>${e(W.feats[hl][n]![1])}</span></li>`)
     .join("")}</ul>
-</div>
-<div class="p1-pic">${p1?.photo ? `<img class="ghost" src="${e(p1.photo)}" alt="" aria-hidden="true">` : ""}${picture(ctx, p1, "big", true)}<span class="script">${e(W.motto[hl])}</span></div>
-</div>${counter(1, N)}</section>
-${mottoBand()}
+${counter(1, N)}</section>
+${kindsBand(kinds, hl)}
 <section class="panel p2"><div class="wrap">
 <p class="cap">${e(W.kindsTitle[hl])}<br><span class="muted">${e(W.kindsText[hl])}</span></p>
 <div class="words disp" aria-label="${e(kinds.map((k) => k[hl] || k.en).join(", "))}">${kinds
@@ -737,8 +782,9 @@ ${
     : ""
 }
 </div>${counter(4, N)}</section>
-<section class="panel p5"><div class="wrap">
+<section class="panel p5 sx"><div class="wrap">
 <p class="giant disp" aria-label="${e(siteName(hl))}">YENE ST<span class="o">${markSvg(200)}</span>RE</p>
+<img class="sx-bag" src="/_w/bag-1000.webp" srcset="/_w/bag-600.webp 600w, /_w/bag-1000.webp 1000w" sizes="(min-width:900px) 780px, 92vw" width="1000" height="795" loading="lazy" alt="${e(WEB_PICS.bag.alt[hl])}">
 <div class="p5-row">
 <div><h2>${e(W.forSellers[hl])}</h2><p class="lede">${e(W.forSellersText[hl])}</p>
 <div class="btns">${button(pageUrl(ctx, "/apply", hl), W.openYourShop[hl])}</div></div>

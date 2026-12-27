@@ -40,6 +40,8 @@ COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json ./
 COPY --chown=node:node src/db/migrations ./src/db/migrations
+# The home page's own pictures, served at /_w/ (routes/short.ts).
+COPY --chown=node:node web-assets ./web-assets
 COPY --chown=node:node --chmod=755 docker-entrypoint.sh ./
 USER node
 EXPOSE 4100

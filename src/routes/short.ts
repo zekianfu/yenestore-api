@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Context, Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { env } from "../env";
@@ -43,7 +45,7 @@ import { shareImageUrl } from "../services/share";
  * The public site at the short-link address (yenestore.net): /, /about, /apply, /<shop> and
  * /<shop>/<item>, plus robots.txt, the sitemaps and llms.txt (owner, 27 Dec: SEO and AI search).
  *
- * - Everyone gets the same page, people and search engines alike, ending in "Open in Telegram"
+ * - Everyone gets the same page for an address and language, people and search engines alike, ending in "Open in Telegram"
  *   (no redirect: Google treats a page that only sends people on as a redirect, and treats
  *   different pages for bots and people as cloaking).
  * - Buttons only ever lead to the Telegram app (tg://resolve?domain=<our bot>), telegram.org's
@@ -61,7 +63,32 @@ const PAGE_MAX_AGE = 60;
 const SITEMAP_MAX_AGE = 600;
 
 const base = () => (env.SHORT_LINK_URL ?? env.PUBLIC_API_URL).replace(/\/+$/, "");
-const hlOf = (c: Context): Hl => (c.req.query("hl") === "am" ? "am" : "en");
+/**
+ * ?hl=am or ?hl=en wins (the addresses Google lists). Without it, the visitor's phone language decides:
+ * Amharic when it is their first choice, English otherwise (owner, 27 Dec: no language switch on the site).
+ */
+function hlOf(c: Context): Hl {
+  const asked = c.req.query("hl");
+  if (asked === "am" || asked === "en") return asked;
+  return firstLanguage(c.req.header("Accept-Language")) === "am" ? "am" : "en";
+}
+
+/** The visitor's most preferred language, e.g. "am" from "am-ET,am;q=0.9,en;q=0.8". */
+export function firstLanguage(header: string | undefined): string | null {
+  if (!header) return null;
+  let best: string | null = null;
+  let bestQ = 0;
+  for (const part of header.slice(0, 500).split(",")) {
+    const [tag = "", ...params] = part.trim().split(";");
+    const qParam = params.find((x) => x.trim().toLowerCase().startsWith("q="));
+    const q = qParam ? Number(qParam.trim().slice(2)) : 1;
+    const lang = tag.trim().toLowerCase().split("-")[0] ?? "";
+    if (!lang || lang === "*" || !Number.isFinite(q) || q <= bestQ) continue;
+    best = lang;
+    bestQ = q;
+  }
+  return best;
+}
 const ctxOf = (c: Context): PageCtx => ({ base: base(), bot: env.TELEGRAM_BOT_USERNAME, hl: hlOf(c) });
 const yeneImage = () => shareImageUrl("y", "home", null);
 
@@ -105,6 +132,7 @@ function send(c: Context, page: Page) {
   c.header("Cache-Control", page.status === 429 ? "no-store" : `public, max-age=${PAGE_MAX_AGE}`);
   c.header("Referrer-Policy", "no-referrer");
   c.header("Content-Language", hlOf(c));
+  c.header("Vary", "Accept-Language");
   if (page.noindex) c.header("X-Robots-Tag", "noindex");
   if (page.status === 429) c.header("Retry-After", "60");
   if (page.location) return c.redirect(page.location, 301);
@@ -187,6 +215,25 @@ function text(c: Context, body: string, type: string, maxAge = SITEMAP_MAX_AGE) 
   return c.body(body);
 }
 
+/**
+ * The home page's own pictures (web-assets/, copied into the image by the Dockerfile). Only these
+ * names are ever read, so the address can't reach any other file. Read once, then kept in memory.
+ */
+const WEB_ASSETS = new Set(["girl-600.webp", "girl-1000.webp", "bag-600.webp", "bag-1000.webp"]);
+const WEB_ASSET_MAX_AGE = 7 * 86_400;
+const assetKept = new Map<string, Promise<Buffer | null>>();
+function webAsset(name: string): Promise<Buffer | null> {
+  let hit = assetKept.get(name);
+  if (!hit) {
+    hit = readFile(join(process.cwd(), "web-assets", name)).catch(() => {
+      assetKept.delete(name);
+      return null;
+    });
+    assetKept.set(name, hit);
+  }
+  return hit;
+}
+
 let sitemapKept: { at: number; files: Map<string, string>; count?: number } | null = null;
 /** Sitemaps read every listed shop and item, so each is built at most once every 10 minutes. */
 async function sitemapFile(name: string): Promise<string | null> {
@@ -240,6 +287,15 @@ export function mountShortLinks(app: Hono) {
   );
   app.get("/favicon.svg", (c) => text(c, markSvg(64), "image/svg+xml", 86_400));
   app.get("/favicon.ico", (c) => c.redirect("/favicon.svg", 301));
+  app.get("/_w/:file", async (c) => {
+    const name = c.req.param("file");
+    const body = WEB_ASSETS.has(name) ? await webAsset(name) : null;
+    if (!body) return c.notFound();
+    c.header("Content-Type", "image/webp");
+    c.header("Cache-Control", `public, max-age=${WEB_ASSET_MAX_AGE}`);
+    c.header("X-Content-Type-Options", "nosniff");
+    return c.body(new Uint8Array(body));
+  });
   app.get("/:file{sitemap(?:-pages|-items-[0-9]{1,4})?\\.xml}", async (c) => {
     const body = await sitemapFile(c.req.param("file"));
     if (body === null) return c.notFound();

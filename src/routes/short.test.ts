@@ -144,6 +144,21 @@ describe("web pages", () => {
     expect(canonical((await page("/bole-mobile?hl=xx")).html)).toBe(`${BASE}/bole-mobile`);
   });
 
+  it("without ?hl the phone's language decides, there is no language switch, and ?hl still wins", async () => {
+    const as = (lang: string, path = "/") => app.request(path, { headers: { "Accept-Language": lang } });
+    const am = await as("am-ET,am;q=0.9,en;q=0.8");
+    expect(await am.text()).toContain('<html lang="am">');
+    expect(am.headers.get("Vary")).toBe("Accept-Language");
+    expect(await (await as("en-US,am;q=0.5")).text()).toContain('<html lang="en">');
+    expect(await (await as("en;q=0.4,am;q=0.6")).text()).toContain('<html lang="am">');
+    expect(await (await as("am", "/?hl=en")).text()).toContain('<html lang="en">');
+    expect(await (await as("fr")).text()).toContain('<html lang="en">');
+    const html = await (await app.request("/")).text();
+    expect(html).toContain('<html lang="en">');
+    expect(html).not.toContain('class="lang"');
+    expect(html).not.toContain(">አማርኛ</a>");
+  });
+
   it("home, about and apply: real pages that open the bot", async () => {
     const home = await page("/");
     expect(home.r.status).toBe(200);
@@ -167,6 +182,51 @@ describe("web pages", () => {
     await setSwitch(admin.id, "marketplace", false, null);
     const { html } = await page("/");
     expect(html).not.toContain("Peace phone");
+  });
+
+  it("the home shows the woman in front of YENE STORE and the kinds band, and never mentions links", async () => {
+    for (const hl of ["en", "am"] as const) {
+      const { html } = await page(hl === "am" ? "/?hl=am" : "/");
+      expect(html).toContain('class="hx-girl" src="/_w/girl-1000.webp"');
+      expect(html).toContain('src="/_w/bag-1000.webp"');
+      expect(html).toContain("<span>YENE</span> <span>STORE</span>");
+      // The band rolls the same kinds the next section lists, in the page's language.
+      const kinds = /class="words disp" aria-label="([^"]*)"/.exec(html)![1]!.split(", ");
+      const band = /<div class="band"[^>]*>([\s\S]*?)<\/div><\/div>/.exec(html)![1]!;
+      expect(kinds.length).toBeGreaterThan(0);
+      for (const k of kinds) expect(band).toContain(`>${k}</span>`);
+      expect(band).not.toContain("Breaking the limits");
+      expect(band).not.toContain("ገደቡን መስበር");
+      // Owner, 27 Dec: no badge, no slanted text, and the words never mention links.
+      expect(html).not.toContain("A marketplace inside Telegram");
+      expect(html).not.toContain("በቴሌግራም ውስጥ የሚሠራ ገበያ");
+      expect(html).not.toContain("italic");
+      const words = html
+        .replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/g, " ")
+        .replace(/<[^>]+>/g, " ");
+      expect(words).not.toMatch(/\blinks?\b/i);
+      expect(words).not.toContain("ሊንክ");
+    }
+  });
+
+  it("the home's own pictures are served, and nothing else is", async () => {
+    for (const name of ["girl-600", "girl-1000", "bag-600", "bag-1000"]) {
+      const r = await get(`/_w/${name}.webp`);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toBe("image/webp");
+      expect(r.headers.get("cache-control")).toBe("public, max-age=604800");
+      const body = new Uint8Array(await r.arrayBuffer());
+      expect(new TextDecoder().decode(body.slice(0, 4))).toBe("RIFF");
+      expect(new TextDecoder().decode(body.slice(8, 12))).toBe("WEBP");
+    }
+    for (const path of [
+      "/_w/other.webp",
+      "/_w/package.json",
+      "/_w/..%2Fpackage.json",
+      "/_w/%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+      "/_w/girl-1000.webp.bak",
+    ])
+      expect((await get(path)).status).toBe(404);
   });
 
   it("capitals still work, and the page names the lower-case address", async () => {
