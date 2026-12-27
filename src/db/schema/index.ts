@@ -301,6 +301,8 @@ export const shops = pgTable(
     freeUntil: ts(),
     freeForever: boolean().notNull().default(false),
     // Marketplace: shown reviews only, kept in step with the reviews table in the same transaction.
+    /** Search engines may list the shop and its items (owner's choice; on unless turned off, 27 Dec). */
+    searchListed: boolean().notNull().default(true),
     ratingCount: integer().notNull().default(0),
     ratingTotal: integer().notNull().default(0),
     /** Verified badge: when Yene Store approved it (null = not verified). */

@@ -10,6 +10,7 @@ import { parseStartParam, shortHomeLink, shortProductLink, shortShopLink } from 
 import { InitDataError, verifyInitData } from "../lib/telegram/init-data";
 import { verifySignedContact } from "../lib/telegram/contact";
 import { requireSession, type AuthEnv } from "../middleware/auth";
+import { getSearchListing, setSearchListing } from "../services/seo";
 import { getProduct, listCategories, listProducts, priceCart } from "../services/catalogue";
 import {
   buyerOrdersEverywhere,
@@ -227,6 +228,7 @@ import {
   removeVerify,
   setVerifyRules,
 } from "../services/verify";
+import { clearSiteCache } from "./short";
 import { retryJob, retryMessage, stuckCount, stuckWork } from "../services/admin-health";
 import {
   confirmPayment,
@@ -1073,6 +1075,22 @@ v1.put("/manage/:code/policies", async (c) => {
   const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
   const { policyText } = await body(c, z.object({ policyText: z.string().max(4000).nullable() }));
   return c.json(await updatePolicies(shopId, user.id, policyText));
+});
+
+// "Show my shop on Google" (owner only): search engines may list the shop and its items (27 Dec).
+v1.get("/manage/:code/search", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), ["owner"]);
+  return c.json(await getSearchListing(shopId));
+});
+
+v1.put("/manage/:code/search", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), ["owner"]);
+  const { listed } = await body(c, z.object({ listed: z.boolean() }));
+  const result = await setSearchListing(shopId, user.id, listed);
+  // The public pages and sitemaps follow at once on this server, not after their 10 minutes.
+  clearSiteCache();
+  return c.json(result);
 });
 
 v1.get("/manage/:code/pause", async (c) => {

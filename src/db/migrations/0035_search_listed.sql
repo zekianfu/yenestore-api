@@ -1,0 +1,1 @@
+ALTER TABLE "shops" ADD COLUMN "search_listed" boolean DEFAULT true NOT NULL;

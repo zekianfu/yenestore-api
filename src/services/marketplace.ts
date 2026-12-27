@@ -124,7 +124,7 @@ type Order = { newest: true } | { closeTo: string; above?: number };
  * Product cards for the best `limit` products. Candidates already have a version for sale (and
  * stock, when asked); twice the limit leaves room for stock sold between the two reads.
  */
-async function bestCards(where: SQL | undefined, order: Order, limit: number, inStockOnly = false) {
+export async function bestCards(where: SQL | undefined, order: Order, limit: number, inStockOnly = false) {
   const ids = await candidateIds(where, order, limit * 2, inStockOnly);
   if (ids.length === 0) return [];
   const sort =

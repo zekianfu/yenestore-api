@@ -1,0 +1,264 @@
+/**
+ * What the public web pages at the short-link address show (owner, 27 Dec: SEO and AI search).
+ *
+ * Only what buyers can already see in the app: open shops, and items on sale in them. Nothing
+ * private ever reaches a page: no phone numbers, no buyers, no review authors, no stock counts.
+ * A shop whose owner turned off "Show my shop on Google" still has its page for people with the
+ * link, but the page asks search engines not to list it and the sitemap leaves it out.
+ */
+import { and, asc, desc, eq, notInArray, sql } from "drizzle-orm";
+import { db } from "../db";
+import { auditLog, productPhotos, products, shopCodes, shops, variants } from "../db/schema";
+import { trustedShopId, type ShopId } from "../db/scope";
+import { ApiError } from "../lib/errors";
+import { getProduct, listProducts } from "./catalogue";
+import { allKinds, kindOf } from "./kinds";
+import { bestCards } from "./marketplace";
+import { ratingOf } from "./reviews";
+import { mediaUrl } from "./storage";
+import { isOn } from "./switches";
+
+export interface WebShop {
+  id: ShopId;
+  code: string;
+  type: string;
+  name: string;
+  logo: string | null;
+  /** The stored logo key, for the share picture's address. */
+  logoKey: string | null;
+  area: string | null;
+  city: string | null;
+  welcome: string | null;
+  rating: { count: number; average: number | null };
+  verified: boolean;
+  listed: boolean;
+  /** "order": cart and cash on delivery. "ask": the buyer asks the seller (cars, rentals, houses). */
+  mode: "order" | "ask";
+  kindName: { en: string; am: string };
+  fields: { key: string; label: string; labelAm: string }[];
+  updatedAt: Date;
+}
+
+/** An open shop by its code, or null for anything buyers can't see (or that doesn't exist). */
+export async function webShop(code: string): Promise<WebShop | null> {
+  const [s] = await db
+    .select()
+    .from(shops)
+    .where(and(eq(shops.code, code), eq(shops.status, "open")));
+  if (!s) return null;
+  const [kind, seals] = await Promise.all([kindOf(s.type), isOn("verified")]);
+  return {
+    id: trustedShopId(s.id),
+    code: s.code,
+    type: s.type,
+    name: s.name,
+    logo: mediaUrl(s.logoUrl),
+    logoKey: s.logoUrl,
+    area: s.area,
+    city: s.city,
+    welcome: s.welcomeText,
+    rating: ratingOf(s),
+    // Only while the "verified" switch is on, as in the app.
+    verified: seals && s.verifiedAt !== null,
+    listed: s.searchListed,
+    mode: kind.mode,
+    kindName: { en: kind.nameEn, am: kind.nameAm },
+    fields: kind.fields
+      .filter((f) => !f.hidden)
+      .map((f) => ({ key: f.key, label: f.label, labelAm: f.labelAm })),
+    updatedAt: s.updatedAt,
+  };
+}
+
+/** The shop page's items: the first 48 on sale, as the app lists them. */
+export async function webShopItems(shop: WebShop) {
+  const { items, nextAfter } = await listProducts(shop.id, { limit: 48, shopType: shop.type });
+  return { items, more: nextAfter !== null };
+}
+
+/** One item on sale in an open shop, or null. */
+export async function webItem(shop: WebShop, publicId: string) {
+  try {
+    const p = await getProduct(shop.id, publicId, shop.type);
+    const prices = p.variants.map((v) => v.priceSantim);
+    const cheapest = p.variants.reduce((a, b) => (b.priceSantim < a.priceSantim ? b : a));
+    // "Storage: 128 GB · 256 GB": each choice once, in the shop's order.
+    const choices = p.optionNames
+      .map((name, i) => ({
+        name,
+        values: [...new Set(p.variants.map((v) => v.options[i]).filter((o): o is string => !!o))],
+      }))
+      .filter((c) => c.name && c.values.length > 0);
+    const facts = shop.fields
+      .filter((f) => p.facts[f.key])
+      .map((f) => ({ label: f.label, labelAm: f.labelAm, value: p.facts[f.key]! }));
+    return {
+      publicId: p.publicId,
+      name: p.name,
+      description: p.description,
+      photos: p.photos,
+      priceUnit: p.priceUnit,
+      low: Math.min(...prices),
+      high: Math.max(...prices),
+      was: cheapest.wasPriceSantim,
+      inStock: p.variants.some((v) => v.inStock),
+      choices,
+      facts,
+    };
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+export type WebItem = NonNullable<Awaited<ReturnType<typeof webItem>>>;
+
+/** A few open, listed shops for the Yene Store home page: best rated first. None while the marketplace is off. */
+export async function webFeaturedShops(limit = 12) {
+  if (!(await isOn("marketplace"))) return [];
+  const rows = await db
+    .select({
+      code: shops.code,
+      name: shops.name,
+      logoUrl: shops.logoUrl,
+      area: shops.area,
+      city: shops.city,
+      ratingCount: shops.ratingCount,
+      ratingTotal: shops.ratingTotal,
+    })
+    .from(shops)
+    .where(listedOpen)
+    .orderBy(desc(shops.ratingCount), desc(shops.id))
+    .limit(limit);
+  return rows.map((s) => ({
+    code: s.code,
+    name: s.name,
+    logo: mediaUrl(s.logoUrl),
+    area: s.area,
+    city: s.city,
+    rating: ratingOf(s),
+  }));
+}
+
+/** The home page's newest items in stock, from open, listed shops. None while the marketplace is off. */
+export async function webNewItems(limit = 8) {
+  if (!(await isOn("marketplace"))) return [];
+  const cards = await bestCards(
+    and(eq(shops.searchListed, true), notInArray(shops.code, OWN_PAGES))!,
+    { newest: true },
+    limit,
+    true,
+  );
+  return cards.map((c) => ({ ...c, shop: { code: c.shop.code, name: c.shop.name } }));
+}
+export type WebNewItem = Awaited<ReturnType<typeof webNewItems>>[number];
+
+/** The kinds of shop anyone can open, in the admin's order (English and Amharic names). */
+export async function webKinds() {
+  return (await allKinds()).filter((k) => k.signup).map((k) => ({ en: k.nameEn, am: k.nameAm }));
+}
+
+/** Real counts for the home page: open listed shops and their items on sale. Null while the marketplace is off. */
+export async function webStats() {
+  if (!(await isOn("marketplace"))) return null;
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(shops)
+    .where(listedOpen);
+  return { shops: row?.n ?? 0, items: await sitemapItemCount() };
+}
+
+/**
+ * A code an open shop used before it changed its code: the shop's code now (null: not an old
+ * code of an open shop). Old links then move to the new address instead of breaking.
+ */
+export async function currentCode(oldCode: string): Promise<string | null> {
+  const [row] = await db
+    .select({ code: shops.code })
+    .from(shopCodes)
+    .innerJoin(shops, eq(shops.id, shopCodes.shopId))
+    .where(and(eq(shopCodes.code, oldCode), eq(shops.status, "open")));
+  return row && row.code !== oldCode && !OWN_PAGES.includes(row.code) ? row.code : null;
+}
+
+// ── Sitemap ─────────────────────────────────────────────────
+
+/** Items per sitemap file: each is listed twice (English and Amharic), so 40,000 addresses, under the 50,000 a sitemap may hold. */
+export const SITEMAP_PAGE = 20_000;
+
+const onSale = sql`exists (select 1 from ${variants} v
+  where v.shop_id = ${products.shopId} and v.product_id = ${products.id} and v.active)`;
+/** Codes whose address is one of our own pages (/about, /health, ...): never listed as a shop. */
+const OWN_PAGES = ["about", "apply", "health", "telegram"];
+const listedOpen = and(
+  eq(shops.status, "open"),
+  eq(shops.searchListed, true),
+  notInArray(shops.code, OWN_PAGES),
+);
+
+export async function sitemapShops() {
+  // With the marketplace switch off, Yene Store lists no shops anywhere, the sitemap included.
+  if (!(await isOn("marketplace"))) return [];
+  return db
+    .select({ code: shops.code, updatedAt: shops.updatedAt })
+    .from(shops)
+    .where(listedOpen)
+    .orderBy(asc(shops.id));
+}
+
+export async function sitemapItemCount(): Promise<number> {
+  if (!(await isOn("marketplace"))) return 0;
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(products)
+    .innerJoin(shops, eq(shops.id, products.shopId))
+    .where(and(listedOpen, eq(products.status, "active"), onSale));
+  return row?.n ?? 0;
+}
+
+/** Page `page` (from 1) of items in listed open shops, in a fixed order so pages never overlap. */
+export async function sitemapItems(page: number) {
+  if (!(await isOn("marketplace"))) return [];
+  return db
+    .select({ code: shops.code, publicId: products.publicId, updatedAt: products.updatedAt })
+    .from(products)
+    .innerJoin(shops, eq(shops.id, products.shopId))
+    .where(and(listedOpen, eq(products.status, "active"), onSale))
+    .orderBy(asc(products.id))
+    .limit(SITEMAP_PAGE)
+    .offset((page - 1) * SITEMAP_PAGE);
+}
+
+/** The stored key of an item's first photo, for its share picture's address (null: none). */
+export async function itemPhotoKey(shopId: ShopId, publicId: string) {
+  const [ph] = await db
+    .select({ url: productPhotos.url })
+    .from(productPhotos)
+    .innerJoin(
+      products,
+      and(eq(products.shopId, productPhotos.shopId), eq(products.id, productPhotos.productId)),
+    )
+    .where(and(eq(productPhotos.shopId, shopId), eq(products.publicId, publicId)))
+    .orderBy(asc(productPhotos.sort), asc(productPhotos.id))
+    .limit(1);
+  return ph?.url ?? null;
+}
+
+// ── "Show my shop on Google" (owner) ────────────────────────
+
+export async function getSearchListing(shopId: ShopId) {
+  const [s] = await db.select({ listed: shops.searchListed }).from(shops).where(eq(shops.id, shopId));
+  return { listed: s?.listed ?? true };
+}
+
+export async function setSearchListing(shopId: ShopId, actorId: number, listed: boolean) {
+  await db.transaction(async (tx) => {
+    await tx
+      .update(shops)
+      .set({ searchListed: listed, updatedAt: sql`now()` })
+      .where(eq(shops.id, shopId));
+    await tx
+      .insert(auditLog)
+      .values({ shopId, actorUserId: actorId, action: "shop.search_listing", data: { listed } });
+  });
+  return getSearchListing(shopId);
+}

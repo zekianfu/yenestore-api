@@ -1,132 +1,232 @@
 import type { Context, Hono } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { env } from "../env";
 import { clientIp, rateLimit } from "../lib/rate-limit";
 import { SHOP_CODE_RE } from "../lib/start-param";
-import { linkPreview, yeneCardImage, type LinkPreview } from "../services/share";
+import {
+  aboutPage,
+  applyPage,
+  busyPage,
+  homePage,
+  type HomeData,
+  itemGonePage,
+  itemPage,
+  llmsTxt,
+  markSvg,
+  notFoundPage,
+  robotsTxt,
+  shopPage,
+  sitemapIndex,
+  urlSet,
+  type Hl,
+  type Page,
+  type PageCtx,
+} from "../lib/web-pages";
+import {
+  SITEMAP_PAGE,
+  itemPhotoKey,
+  currentCode,
+  sitemapItemCount,
+  sitemapItems,
+  sitemapShops,
+  webFeaturedShops,
+  webKinds,
+  webNewItems,
+  webStats,
+  webItem,
+  webShop,
+  webShopItems,
+} from "../services/seo";
+import { shareImageUrl } from "../services/share";
 
 /**
- * Short links (owner, 27 Dec): <base>/apply, <base>/<shop>, <base>/<shop>/<item>, and <base>.
+ * The public site at the short-link address (yenestore.net): /, /about, /apply, /<shop> and
+ * /<shop>/<item>, plus robots.txt, the sitemaps and llms.txt (owner, 27 Dec: SEO and AI search).
  *
- * Each answers a small page that previews well when pasted (Telegram, WhatsApp, Facebook: the
- * shop's logo or the item's photo, its name and price) and sends the visitor on to the bot.
- *
- * Safe by design:
- * - It only ever sends people to t.me/<our bot>, built from values checked here or read from
- *   the database; nothing in the address can name another site.
- * - A shop buyers can't see (hidden, paused, closed, not open yet) and an item not on sale get
- *   exactly the same answer as a mistyped link: the Yene Store page. Nothing about them leaks.
- * - One address can look up 60 shop or item links a minute, so nobody can try every shop name
- *   against the database; past that, links still open the bot, just without a preview.
- * - Names come from shops, so every value is escaped, and the page allows no scripts at all.
+ * - Everyone gets the same page, people and search engines alike, ending in "Open in Telegram"
+ *   (no redirect: Google treats a page that only sends people on as a redirect, and treats
+ *   different pages for bots and people as cloaking).
+ * - Buttons only ever lead to the Telegram app (tg://resolve?domain=<our bot>), telegram.org's
+ *   download page, or our own pages, built from values checked here
+ *   or read from the database; nothing in the address can name another site.
+ * - A shop buyers can't see (paused, closed, not open yet) and an item not on sale get exactly the
+ *   same answer as a mistyped link. Nothing about them leaks.
+ * - One address can look up 120 shop or item pages a minute (answers kept for a minute don't
+ *   count). Past that it gets "try again" (429), which search engines read as "slow down", with
+ *   a button that still opens the bot.
+ * - Pages run no scripts; every value is escaped (lib/web-pages.ts).
  */
 const PRODUCT_RE = /^[A-Za-z0-9]{6}$/;
+const PAGE_MAX_AGE = 60;
+const SITEMAP_MAX_AGE = 600;
 
-/** Link preview fetchers: they read the page but must not be sent on (they'd preview the bot). */
-// (Not Viber or Pinterest: their names are also in their in-app browsers, which are people.)
-const PREVIEW_BOT =
-  /TelegramBot|WhatsApp|facebookexternalhit|Facebot|Twitterbot|Slackbot|LinkedInBot|Discordbot|SkypeUriPreview|Googlebot|bingbot|Applebot|redditbot|vkShare|Embedly/i;
+const base = () => (env.SHORT_LINK_URL ?? env.PUBLIC_API_URL).replace(/\/+$/, "");
+const hlOf = (c: Context): Hl => (c.req.query("hl") === "am" ? "am" : "en");
+const ctxOf = (c: Context): PageCtx => ({ base: base(), bot: env.TELEGRAM_BOT_USERNAME, hl: hlOf(c) });
+const yeneImage = () => shareImageUrl("y", "home", null);
 
-const escapeHtml = (s: string) =>
-  s.replace(
-    /[&<>"']/g,
-    (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!,
-  );
-
-const HOME: LinkPreview = {
-  title: "Yene Store",
-  description: "Shops in Telegram: order, pay on delivery. Breaking the limits.",
-  image: "",
-  startapp: "",
-};
-const APPLY: LinkPreview = {
-  title: "Open your shop on Yene Store",
-  description: "Sell in Telegram: your own shop link, orders and cash on delivery.",
-  image: "",
-  startapp: "apply",
-};
-
-/** t.me/<our bot>?startapp=<value>: the value is always one checked here or read from the database. */
-const telegramLink = (startapp: string) =>
-  startapp
-    ? `https://t.me/${env.TELEGRAM_BOT_USERNAME}?startapp=${startapp}`
-    : `https://t.me/${env.TELEGRAM_BOT_USERNAME}?startapp`;
-
-function page(p: LinkPreview, selfUrl: string, follow: boolean): string {
-  // Built only from our bot's name and a checked start value; never from the request itself.
-  const target = telegramLink(p.startapp);
-  const image = p.image || yeneCardImage();
-  const e = escapeHtml;
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${e(p.title)}</title>
-<meta name="description" content="${e(p.description)}">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="Yene Store">
-<meta property="og:title" content="${e(p.title)}">
-<meta property="og:description" content="${e(p.description)}">
-<meta property="og:image" content="${e(image)}">
-<meta property="og:url" content="${e(selfUrl)}">
-<meta name="twitter:card" content="summary_large_image">
-${follow ? `<meta http-equiv="refresh" content="0; url=${e(target)}">\n` : ""}<style>
-body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#fff;color:#111;text-align:center;padding:24px;box-sizing:border-box}
-img{width:120px;height:120px;border-radius:50%;object-fit:cover}
-h1{font-size:20px;margin:4px 0 0}
-p{margin:0;color:#8e8e93;font-size:14px}
-a{margin-top:10px;display:inline-block;background:#2a78c0;color:#fff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:12px}
-</style>
-</head>
-<body>
-<img src="${e(image)}" alt="">
-<h1>${e(p.title)}</h1>
-<p>${e(p.description)}</p>
-<a href="${e(target)}">Open in Telegram · በቴሌግራም ክፈት</a>
-</body>
-</html>`;
+/** Where page pictures may come from: our own share pictures and the photo store. */
+function pageCsp() {
+  const origins = new Set(["'self'", new URL(env.PUBLIC_API_URL).origin]);
+  if (env.S3_PUBLIC_URL && /^https?:\/\//.test(env.S3_PUBLIC_URL))
+    origins.add(new URL(env.S3_PUBLIC_URL).origin);
+  return `default-src 'none'; img-src ${[...origins].join(" ")}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }
 
-const PAGE_CSP = () =>
-  `default-src 'none'; img-src ${new URL(env.PUBLIC_API_URL).origin}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+// ── Answers kept for a minute ───────────────────────────────
 
-function answer(c: Context, p: LinkPreview, self: string) {
-  const follow = !PREVIEW_BOT.test(c.req.header("user-agent") ?? "");
-  c.header("Content-Security-Policy", PAGE_CSP());
-  // Short, so a shop that closes stops previewing within a minute. People and preview
-  // fetchers get different pages (only people are sent on), so a cache must keep them apart.
-  c.header("Cache-Control", "public, max-age=60");
-  c.header("Vary", "User-Agent");
+const CACHE_MAX = 1000;
+const kept = new Map<string, { at: number; page: Page }>();
+
+function cached(key: string): Page | null {
+  const hit = kept.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > PAGE_MAX_AGE * 1000) {
+    kept.delete(key);
+    return null;
+  }
+  return hit.page;
+}
+function keep(key: string, page: Page) {
+  if (page.status === 429) return;
+  kept.delete(key);
+  kept.set(key, { at: Date.now(), page });
+  // The oldest go first (a Map keeps insertion order).
+  while (kept.size > CACHE_MAX) kept.delete(kept.keys().next().value!);
+}
+/** For tests: forget every kept answer. */
+export function clearSiteCache() {
+  kept.clear();
+  sitemapKept = null;
+}
+
+function send(c: Context, page: Page) {
+  c.header("Content-Security-Policy", pageCsp());
+  c.header("Cache-Control", page.status === 429 ? "no-store" : `public, max-age=${PAGE_MAX_AGE}`);
   c.header("Referrer-Policy", "no-referrer");
-  return c.html(page(p, self, follow));
+  c.header("Content-Language", hlOf(c));
+  if (page.noindex) c.header("X-Robots-Tag", "noindex");
+  if (page.status === 429) c.header("Retry-After", "60");
+  if (page.location) return c.redirect(page.location, 301);
+  return c.html(page.html, page.status as ContentfulStatusCode);
 }
 
 /** Checked before any database lookup, so a flood of guesses never reaches the database. */
 const overLimit = (c: Context) =>
   !rateLimit(`short-look:${clientIp(c.req.raw.headers, env.TRUSTED_PROXY_HOPS)}`, {
-    limit: 60,
+    limit: 120,
     windowMs: 60_000,
   }).ok;
 
-/**
- * Over the limit the database isn't asked, but the visitor still goes on to the bot with the
- * code as typed (already checked against the code format). Many phones share one address on
- * mobile networks, and Telegram builds previews from a few addresses, so they must not be stuck.
- * This tells nothing about a shop: open, hidden or missing, the answer is the same.
- */
-const UNCHECKED: Omit<LinkPreview, "startapp"> = {
-  title: "Yene Store",
-  description: "Open in Telegram",
-  image: "",
-};
-const unchecked = (c: Context, startapp: string, self: string) => {
-  c.header("Cache-Control", "no-store");
-  c.header("Content-Security-Policy", PAGE_CSP());
-  c.header("Referrer-Policy", "no-referrer");
-  return c.html(page({ ...UNCHECKED, startapp }, self, !PREVIEW_BOT.test(c.req.header("user-agent") ?? "")));
-};
+/** A kept answer, or `build` run once (under the per-address limit when it reads the database). */
+async function serve(c: Context, key: string, build: () => Promise<Page>, busyStart: string | null) {
+  const full = `${key}|${hlOf(c)}`;
+  const hit = cached(full);
+  if (hit) return send(c, hit);
+  if (busyStart !== null && overLimit(c)) return send(c, busyPage(ctxOf(c), busyStart, yeneImage()));
+  const page = await build();
+  keep(full, page);
+  return send(c, page);
+}
 
-const base = () => env.SHORT_LINK_URL ?? env.PUBLIC_API_URL;
+const notFound = (c: Context) => notFoundPage(ctxOf(c), yeneImage());
+
+/** The home page: best-rated shops, new items, real photos for the big pictures, kinds and counts. */
+async function homeData(): Promise<HomeData> {
+  const [shops, items, kinds, stats] = await Promise.all([
+    webFeaturedShops(),
+    webNewItems(8),
+    webKinds(),
+    webStats(),
+  ]);
+  // The big pictures: the best-rated shop's photos first, then new items' photos; each item once.
+  const top = shops[0] ? await webShop(shops[0].code) : null;
+  const topItems = top
+    ? (await webShopItems(top)).items.map((i) => ({ ...i, shop: { code: top.code, name: top.name } }))
+    : [];
+  const seen = new Set<string>();
+  const pictures = [...topItems, ...items].filter((i) => {
+    if (!i.photo || seen.has(i.publicId)) return false;
+    seen.add(i.publicId);
+    return true;
+  });
+  return { shops, items, pictures: pictures.slice(0, 3), kinds, stats };
+}
+
+/** A shop's old code moves to its current one (same page, same language); otherwise not found. */
+async function missing(c: Context, code: string, rest = ""): Promise<Page> {
+  const now = await currentCode(code);
+  if (!now) return notFound(c);
+  return {
+    status: 301,
+    html: "",
+    noindex: true,
+    location: `${base()}/${now}${rest}${hlOf(c) === "am" ? "?hl=am" : ""}`,
+  };
+}
+
+async function shopAnswer(c: Context, code: string): Promise<Page> {
+  const shop = await webShop(code);
+  if (!shop) return missing(c, code);
+  const { items, more } = await webShopItems(shop);
+  return shopPage(ctxOf(c), shop, items, more, shareImageUrl("s", shop.code, shop.logoKey));
+}
+
+async function itemAnswer(c: Context, code: string, publicId: string): Promise<Page> {
+  const shop = await webShop(code);
+  if (!shop) return missing(c, code, PRODUCT_RE.test(publicId) ? `/${publicId}` : "");
+  const item = PRODUCT_RE.test(publicId) ? await webItem(shop, publicId) : null;
+  if (!item) return itemGonePage(ctxOf(c), shop, shareImageUrl("s", shop.code, shop.logoKey));
+  const photoKey = await itemPhotoKey(shop.id, item.publicId);
+  return itemPage(ctxOf(c), shop, item, shareImageUrl("p", item.publicId, photoKey ?? shop.logoKey));
+}
+
+function text(c: Context, body: string, type: string, maxAge = SITEMAP_MAX_AGE) {
+  c.header("Content-Type", type);
+  c.header("Cache-Control", `public, max-age=${maxAge}`);
+  return c.body(body);
+}
+
+let sitemapKept: { at: number; files: Map<string, string>; count?: number } | null = null;
+/** Sitemaps read every listed shop and item, so each is built at most once every 10 minutes. */
+async function sitemapFile(name: string): Promise<string | null> {
+  if (!sitemapKept || Date.now() - sitemapKept.at > SITEMAP_MAX_AGE * 1000)
+    sitemapKept = { at: Date.now(), files: new Map() };
+  const k = sitemapKept;
+  const have = k.files.get(name);
+  if (have !== undefined) return have;
+  // The item count is kept with the files, so guessing page numbers past the end never reaches
+  // the database more than once every 10 minutes.
+  const itemPages = async () => {
+    k.count ??= await sitemapItemCount();
+    return Math.max(1, Math.ceil(k.count / SITEMAP_PAGE));
+  };
+  const b = base();
+  let body: string | null = null;
+  if (name === "sitemap.xml") {
+    body = sitemapIndex(b, await itemPages());
+  } else if (name === "sitemap-pages.xml") {
+    const shopRows = await sitemapShops();
+    body = urlSet(b, [
+      { path: "/" },
+      { path: "/about" },
+      { path: "/apply" },
+      ...shopRows.map((s) => ({ path: `/${s.code}`, updatedAt: s.updatedAt })),
+    ]);
+  } else {
+    const n = /^sitemap-items-([1-9][0-9]{0,3})\.xml$/.exec(name);
+    // Page 1 always exists (maybe empty); a page past the end is not a sitemap.
+    if (n && Number(n[1]) <= (await itemPages())) {
+      const rows = await sitemapItems(Number(n[1]));
+      body = urlSet(
+        b,
+        rows.map((r) => ({ path: `/${r.code}/${r.publicId}`, updatedAt: r.updatedAt })),
+      );
+    }
+  }
+  if (body !== null) k.files.set(name, body);
+  return body;
+}
 
 /**
  * Mounted last, after /health, /v1 and /telegram, so it never answers for them. A code is three
@@ -134,32 +234,41 @@ const base = () => env.SHORT_LINK_URL ?? env.PUBLIC_API_URL;
  * turned away below. Codes are matched in lower case, so a link typed in capitals still works.
  */
 export function mountShortLinks(app: Hono) {
-  app.get("/", (c) => answer(c, HOME, base()));
-  app.get("/apply", (c) => answer(c, APPLY, `${base()}/apply`));
-
-  app.get("/:code{[A-Za-z][A-Za-z0-9-]{2,40}}", async (c) => {
-    const code = c.req.param("code").toLowerCase();
-    if (code === "telegram" || code === "health") return c.notFound();
-    if (code === "apply") return answer(c, APPLY, `${base()}/apply`);
-    if (!SHOP_CODE_RE.test(code)) return answer(c, HOME, base());
-    if (overLimit(c)) return unchecked(c, code, `${base()}/${code}`);
-    const found = SHOP_CODE_RE.test(code) ? await linkPreview(code) : null;
-    return found ? answer(c, found, `${base()}/${found.startapp}`) : answer(c, HOME, base());
+  app.get("/robots.txt", (c) => text(c, robotsTxt(base()), "text/plain; charset=utf-8", 3600));
+  app.get("/llms.txt", (c) =>
+    text(c, llmsTxt(base(), env.TELEGRAM_BOT_USERNAME), "text/plain; charset=utf-8", 3600),
+  );
+  app.get("/favicon.svg", (c) => text(c, markSvg(64), "image/svg+xml", 86_400));
+  app.get("/favicon.ico", (c) => c.redirect("/favicon.svg", 301));
+  app.get("/:file{sitemap(?:-pages|-items-[0-9]{1,4})?\\.xml}", async (c) => {
+    const body = await sitemapFile(c.req.param("file"));
+    if (body === null) return c.notFound();
+    return text(c, body, "application/xml; charset=utf-8");
   });
 
-  app.get("/:code{[A-Za-z][A-Za-z0-9-]{2,40}}/:item{[A-Za-z0-9]{1,40}}", async (c) => {
+  app.get("/", (c) => serve(c, "/", async () => homePage(ctxOf(c), await homeData(), yeneImage()), ""));
+  app.get("/about", (c) => serve(c, "/about", async () => aboutPage(ctxOf(c), yeneImage()), null));
+  app.get("/apply", (c) => serve(c, "/apply", async () => applyPage(ctxOf(c), yeneImage()), null));
+
+  app.get("/:code{[A-Za-z][A-Za-z0-9-]{2,40}}", (c) => {
+    const code = c.req.param("code").toLowerCase();
+    if (code === "telegram" || code === "health") return c.notFound();
+    if (code === "apply") return serve(c, "/apply", async () => applyPage(ctxOf(c), yeneImage()), null);
+    if (code === "about") return serve(c, "/about", async () => aboutPage(ctxOf(c), yeneImage()), null);
+    if (!SHOP_CODE_RE.test(code)) return send(c, notFound(c));
+    return serve(c, `/${code}`, () => shopAnswer(c, code), code);
+  });
+
+  app.get("/:code{[A-Za-z][A-Za-z0-9-]{2,40}}/:item{[A-Za-z0-9]{1,40}}", (c) => {
     const code = c.req.param("code").toLowerCase();
     if (code === "telegram" || code === "health") return c.notFound();
     const item = c.req.param("item");
-    if (!SHOP_CODE_RE.test(code)) return answer(c, HOME, base());
-    if (overLimit(c))
-      return PRODUCT_RE.test(item)
-        ? unchecked(c, `${code}_p${item}`, `${base()}/${code}/${item}`)
-        : unchecked(c, code, `${base()}/${code}`);
-    const found = PRODUCT_RE.test(item) ? await linkPreview(code, item) : null;
-    if (found) return answer(c, found, `${base()}/${code}/${item}`);
-    // An item that's gone still leads to its shop, when the shop itself is open.
-    const shop = await linkPreview(code);
-    return shop ? answer(c, shop, `${base()}/${shop.startapp}`) : answer(c, HOME, base());
+    if (!SHOP_CODE_RE.test(code)) return send(c, notFound(c));
+    return serve(
+      c,
+      `/${code}/${item}`,
+      () => itemAnswer(c, code, item),
+      PRODUCT_RE.test(item) ? `${code}_p${item}` : code,
+    );
   });
 }

@@ -76,7 +76,8 @@ const tag = (key: string | null) =>
     .digest("hex")
     .slice(0, 10);
 
-const imageUrl = (kind: "y" | "s" | "p", id: string, key: string | null) =>
+/** The JPEG share picture's address: also the web pages' preview picture (routes/short.ts). */
+export const shareImageUrl = (kind: "y" | "s" | "p", id: string, key: string | null) =>
   `${env.PUBLIC_API_URL}/v1/share/img/${kind}/${encodeURIComponent(id)}.jpg?v=${tag(key)}`;
 
 const WORDS = {
@@ -105,14 +106,14 @@ export async function shareResult(target: ShareTarget, lang: Lang): Promise<Inli
     reply_markup: { inline_keyboard: [[{ text: button, url }]] },
   });
   if (target.kind === "market")
-    return card(imageUrl("y", "home", null), WORDS.market[lang], WORDS.openYene[lang], homeLink(bot));
+    return card(shareImageUrl("y", "home", null), WORDS.market[lang], WORDS.openYene[lang], homeLink(bot));
 
   const shop = await openShop(target.code);
   if (!shop) throw new ApiError(404, "not_found", "Shop not found.");
   if (target.kind === "shop") {
     const where = place(shop);
     return card(
-      imageUrl("s", shop.code, shop.logo),
+      shareImageUrl("s", shop.code, shop.logo),
       where ? `${shop.name}\n${where}` : shop.name,
       WORDS.openShop[lang],
       shopLink(bot, shop.code),
@@ -128,53 +129,12 @@ export async function shareResult(target: ShareTarget, lang: Lang): Promise<Inli
         : "";
   const photo = await firstPhoto(shop.id, p.id);
   return card(
-    imageUrl("p", p.publicId, photo ?? shop.logo),
+    shareImageUrl("p", p.publicId, photo ?? shop.logo),
     [p.name, [price, shop.name].filter(Boolean).join(" · ")].join("\n"),
     WORDS.open[lang],
     productLink(bot, shop.code, p.publicId),
   );
 }
-
-/**
- * What a short link's page shows in a preview (Telegram, WhatsApp, Facebook) and where it then
- * sends the visitor. Null for anything buyers can't see (a missing, hidden, paused or closed
- * shop; an item not on sale), so the page can't tell those apart from a mistyped link.
- */
-export interface LinkPreview {
-  title: string;
-  description: string;
-  image: string;
-  /** Telegram's start parameter for the Mini App, checked against the shop code format. */
-  startapp: string;
-}
-
-export async function linkPreview(code: string, productId?: string): Promise<LinkPreview | null> {
-  const shop = await openShop(code);
-  if (!shop) return null;
-  if (productId === undefined) {
-    const where = place(shop);
-    return {
-      title: shop.name,
-      description: where ? `${where} · Yene Store` : "Yene Store",
-      image: imageUrl("s", shop.code, shop.logo),
-      startapp: shop.code,
-    };
-  }
-  const p = await liveProduct(shop.id, productId);
-  if (!p) return null;
-  const photo = await firstPhoto(shop.id, p.id);
-  const price =
-    p.low && p.high && p.low !== p.high ? `from ${formatEtb(p.low)}` : p.low ? formatEtb(p.low) : "";
-  return {
-    title: p.name,
-    description: [price, shop.name].filter(Boolean).join(" · "),
-    image: imageUrl("p", p.publicId, photo ?? shop.logo),
-    startapp: `${shop.code}_p${p.publicId}`,
-  };
-}
-
-/** The Yene Store card picture, for the home and sign-up links. */
-export const yeneCardImage = () => imageUrl("y", "home", null);
 
 let api: Api | null = null;
 

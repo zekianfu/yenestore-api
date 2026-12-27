@@ -138,7 +138,8 @@ export function missing(a: Application, phoneOk: boolean, feeSantim = 0): string
   if (!phoneOk) out.push("phone");
   if (!a.proof || !a.proofKey) out.push("proof");
   if (a.proof === "licence" && !a.tin) out.push("tin");
-  if (a.lat === null || a.lng === null) out.push("location");
+  // The shop's pin is optional (owner, 27 Dec): the phone's location is only right when the
+  // applicant stands in the shop, so staff check the area and papers instead when there is none.
   if (feeSantim > 0 && (!a.feeMethod || !a.feeReference || !a.feeReceiptKey)) out.push("fee");
   return out;
 }

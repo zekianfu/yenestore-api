@@ -63,6 +63,7 @@ const RESERVED = new Set([
   // Paths this server already answers, so they can't be short links (routes/short.ts).
   "health",
   "telegram",
+  "about",
 ]);
 
 export function isValidShopCode(code: string): boolean {
@@ -132,7 +133,7 @@ export function parseStartParam(raw: string | undefined): Entry {
  * Buttons inside Telegram keep the t.me links below, which open the app without a browser step.
  * A shop whose code is one of this server's own paths (made before it was reserved) keeps t.me.
  */
-const ROUTE_TAKEN = new Set(["health", "telegram"]);
+const ROUTE_TAKEN = new Set(["health", "telegram", "about"]);
 export function shortHomeLink(base: string): string {
   return base;
 }

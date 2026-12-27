@@ -220,9 +220,9 @@ describe("discounts", () => {
       await call(`/v1/shops/${A.shop.code}/products/${publicId}`, { headers: bearer(buyer!) })
     ).json()) as { link: string; publicId: string };
     expect(item.link).toBe(`${shop.shop.link}/${publicId}`);
-    // The short link's page sends people to that item in the bot (the same parser the app's start uses).
+    // The short link's page leads people to that item in the bot (the same parser the app's start uses).
     const page = await (await call(new URL(item.link).pathname)).text();
-    const to = /http-equiv="refresh" content="0; url=([^"]+)"/.exec(page)![1]!;
+    const to = /href="(tg:\/\/resolve\?domain=yenestorebot&amp;startapp=[^"]+)"/.exec(page)![1]!;
     expect(parseStartParam(to.split("startapp=")[1]!)).toMatchObject({
       kind: "product",
       code: A.shop.code,

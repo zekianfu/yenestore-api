@@ -86,7 +86,7 @@ describe("applying, step by step", () => {
 
     const first = await saved(seller!, { shopName: "Bole Mobile", shopType: "phones", city: "Addis Ababa" });
     expect(first.application!.status).toBe("draft");
-    expect(first.missing).toEqual(["proof", "location"]);
+    expect(first.missing).toEqual(["proof"]);
 
     // The papers come after choosing licence or ID; the TIN goes with a licence.
     const before = await call(
@@ -94,7 +94,7 @@ describe("applying, step by step", () => {
       as(seller!, "POST", { kind: "licence", contentType: "image/webp" }),
     );
     expect(before.status).toBe(422);
-    expect((await saved(seller!, { proof: "licence" })).missing).toEqual(["proof", "tin", "location"]);
+    expect((await saved(seller!, { proof: "licence" })).missing).toEqual(["proof", "tin"]);
 
     expect((await save(seller!, { tin: "12345" })).status).toBe(422);
     expect((await save(seller!, { lat: 51.5, lng: -0.12 })).status).toBe(422);
@@ -120,6 +120,16 @@ describe("applying, step by step", () => {
     // Sent: nothing changes until it's checked.
     expect((await save(seller!, { shopName: "Other" })).status).toBe(409);
     expect((await submit(seller!)).status).toBe(409);
+  });
+
+  it("the shop's pin is optional, and can be taken away again", async () => {
+    await complete(seller!);
+    const cleared = await saved(seller!, { lat: null, lng: null });
+    expect(cleared.missing).toEqual([]);
+    const [row] = await db.select().from(applications);
+    expect(row!.lat).toBeNull();
+    expect(row!.lng).toBeNull();
+    expect((await submit(seller!)).status).toBe(200);
   });
 
   it("must agree to the terms", async () => {

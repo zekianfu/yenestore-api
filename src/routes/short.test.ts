@@ -1,12 +1,16 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app";
 import { db } from "../db";
-import { products, shops } from "../db/schema";
-import { makeShop, makeUser, resetDb, type TestShop } from "../test/fixtures";
+import { auditLog, platformStaff, products, shopCodes, shopMembers, shops, variants } from "../db/schema";
+import { bearer, makeShop, makeUser, resetDb, type TestShop } from "../test/fixtures";
+import { setSwitch } from "../services/switches";
+import type { User } from "../services/users";
+import { clearSiteCache } from "./short";
 
 const app = createApp();
 let bole: TestShop;
+let owner: User;
 let ip = 0;
 /** Each test asks from its own address, so the per-address limit of one test never touches another. */
 const get = (path: string, opts: { ua?: string; from?: string } = {}) =>
@@ -16,11 +20,29 @@ const get = (path: string, opts: { ua?: string; from?: string } = {}) =>
       ...(opts.ua ? { "user-agent": opts.ua } : {}),
     },
   });
+const page = async (path: string, opts: { ua?: string; from?: string } = {}) => {
+  const r = await get(path, opts);
+  return { r, html: await r.text() };
+};
+
+const BASE = "http://localhost:4100";
+const og = (html: string, prop: string) =>
+  new RegExp(`property="og:${prop}" content="([^"]*)"`).exec(html)?.[1] ?? null;
+const title = (html: string) => /<title>([^<]*)<\/title>/.exec(html)?.[1] ?? null;
+const canonical = (html: string) => /rel="canonical" href="([^"]+)"/.exec(html)?.[1] ?? null;
+const hrefs = (html: string) =>
+  [...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]!.replace(/&amp;/g, "&"));
+// Test answers are read loosely; the assertions check their shape.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const data = (html: string): any[] =>
+  [...html.matchAll(/<script type="application\/ld\+json">([^<]*)<\/script>/g)].map((m) => JSON.parse(m[1]!));
+const telegram = (html: string) => hrefs(html).filter((h) => h.startsWith("tg://"));
 
 beforeEach(async () => {
   ip++;
   await resetDb();
-  const owner = await makeUser({ name: "Owner" });
+  clearSiteCache();
+  owner = await makeUser({ name: "Owner" });
   bole = await makeShop("bole-mobile", owner, [{ name: "iPhone 13", priceSantim: 6_500_000, stock: 5 }]);
   await db
     .update(shops)
@@ -28,132 +50,337 @@ beforeEach(async () => {
     .where(eq(shops.id, bole.shopId));
 });
 
-const refreshTo = (html: string) => /http-equiv="refresh" content="0; url=([^"]+)"/.exec(html)?.[1] ?? null;
-const og = (html: string, prop: string) =>
-  new RegExp(`property="og:${prop}" content="([^"]*)"`).exec(html)?.[1] ?? null;
-
-describe("short links", () => {
-  it("a shop link previews the shop and sends people to it in the bot", async () => {
-    const r = await get("/bole-mobile");
+describe("web pages", () => {
+  it("a shop's page shows the shop and its items, and opens it in the bot", async () => {
+    const { r, html } = await page("/bole-mobile");
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toContain("text/html");
-    const html = await r.text();
-    expect(og(html, "title")).toBe("Peace phone");
-    expect(og(html, "description")).toBe("Bole, Addis Ababa · Yene Store");
+    expect(title(html)).toBe("Peace phone · Bole, Addis Ababa | Yene Store");
     expect(og(html, "image")).toMatch(/^http:\/\/localhost:4100\/v1\/share\/img\/s\/bole-mobile\.jpg\?v=/);
-    expect(refreshTo(html)).toBe("https://t.me/yenestorebot?startapp=bole-mobile");
+    expect(canonical(html)).toBe(`${BASE}/bole-mobile`);
+    expect(html).toContain("iPhone 13");
+    expect(html).toContain("65,000 ETB");
+    expect(hrefs(html)).toContain(`${BASE}/bole-mobile/${bole.productPublicIds[0]}`);
+    expect(telegram(html)).toContain("tg://resolve?domain=yenestorebot&startapp=bole-mobile");
+    // Nobody is sent on by itself, and the page runs no scripts.
+    expect(html).not.toContain('http-equiv="refresh"');
     expect(r.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect(r.headers.get("content-security-policy")).not.toContain("script-src");
+    expect(html).toContain('content="index, follow, max-image-preview:large"');
+    const store = data(html).find((d) => d["@type"] === "Store");
+    expect(store).toMatchObject({
+      name: "Peace phone",
+      url: `${BASE}/bole-mobile`,
+      address: { addressLocality: "Bole, Addis Ababa", addressCountry: "ET" },
+      paymentAccepted: "Cash",
+    });
+    expect(store.aggregateRating).toBeUndefined();
   });
 
-  it("an item link shows the item's photo, name and price", async () => {
+  it("buttons open the Telegram app, never Telegram Web, with a way to get the app", async () => {
+    const { html } = await page("/bole-mobile");
+    expect(hrefs(html).filter((h) => h.startsWith("https://t.me"))).toEqual([]);
+    expect(hrefs(html)).toContain("https://telegram.org/apps");
+    expect(html).toContain("No Telegram? Get the app");
+  });
+
+  it("people and search engines get exactly the same page", async () => {
+    const person = (await page("/bole-mobile", { ua: "Mozilla/5.0 (iPhone) Mobile Safari" })).html;
+    clearSiteCache();
+    const google = (await page("/bole-mobile", { ua: "Mozilla/5.0 (compatible; Googlebot/2.1)" })).html;
+    expect(google).toBe(person);
+    expect((await get("/bole-mobile")).headers.get("vary") ?? "").not.toContain("User-Agent");
+  });
+
+  it("an item's page shows its price and product data, and orders it in the bot", async () => {
     const id = bole.productPublicIds[0]!;
-    const html = await (await get(`/bole-mobile/${id}`)).text();
-    expect(og(html, "title")).toBe("iPhone 13");
-    expect(og(html, "description")).toBe("65,000 ETB · Peace phone");
+    const { r, html } = await page(`/bole-mobile/${id}`);
+    expect(r.status).toBe(200);
+    expect(title(html)).toBe("iPhone 13 · 65,000 ETB | Peace phone");
     expect(og(html, "image")).toContain(`/v1/share/img/p/${id}.jpg`);
-    expect(refreshTo(html)).toBe(`https://t.me/yenestorebot?startapp=bole-mobile_p${id}`);
+    expect(canonical(html)).toBe(`${BASE}/bole-mobile/${id}`);
+    expect(telegram(html)).toContain(`tg://resolve?domain=yenestorebot&startapp=bole-mobile_p${id}`);
+    expect(html).toContain("Pay cash when it arrives.");
+    const product = data(html).find((d) => d["@type"] === "Product");
+    expect(product).toMatchObject({
+      name: "iPhone 13",
+      sku: id,
+      offers: {
+        "@type": "Offer",
+        price: 65000,
+        priceCurrency: "ETB",
+        availability: "https://schema.org/InStock",
+        seller: { name: "Peace phone" },
+      },
+    });
+    const crumbs = data(html).find((d) => d["@type"] === "BreadcrumbList");
+    expect(crumbs.itemListElement.map((x: { name: string }) => x.name)).toEqual([
+      "Yene Store",
+      "Peace phone",
+      "iPhone 13",
+    ]);
   });
 
-  it("apply and the bare address open sign-up and the Yene Store home", async () => {
-    expect(refreshTo(await (await get("/apply")).text())).toBe("https://t.me/yenestorebot?startapp=apply");
-    expect(refreshTo(await (await get("/")).text())).toBe("https://t.me/yenestorebot?startapp");
+  it("a sold-out item and a price range say so", async () => {
+    const [p] = await db.select().from(products).where(eq(products.shopId, bole.shopId));
+    await db.insert(variants).values({ shopId: bole.shopId, productId: p!.id, priceSantim: 7_000_000 });
+    await db.update(variants).set({ wasPriceSantim: 8_000_000 }).where(eq(variants.id, bole.variants[0]!));
+    const { html } = await page(`/bole-mobile/${bole.productPublicIds[0]}`);
+    expect(html).toContain("from 65,000 ETB");
+    const offers = data(html).find((d) => d["@type"] === "Product").offers;
+    expect(offers).toMatchObject({ "@type": "AggregateOffer", lowPrice: 65000, highPrice: 70000 });
+    expect(html).toContain("−18%");
   });
 
-  it("capitals still work", async () => {
-    expect(refreshTo(await (await get("/Bole-Mobile")).text())).toBe(
-      "https://t.me/yenestorebot?startapp=bole-mobile",
-    );
+  it("Amharic pages live at ?hl=am and are linked to the English ones", async () => {
+    const { html } = await page("/bole-mobile?hl=am");
+    expect(html).toContain('<html lang="am">');
+    expect(html).toContain("65,000 ብር");
+    expect(canonical(html)).toBe(`${BASE}/bole-mobile?hl=am`);
+    expect(html).toContain(`hreflang="en" href="${BASE}/bole-mobile"`);
+    expect(html).toContain(`hreflang="am" href="${BASE}/bole-mobile?hl=am"`);
+    expect(html).toContain(`hreflang="x-default" href="${BASE}/bole-mobile"`);
+    // Anything else is the English page.
+    expect(canonical((await page("/bole-mobile?hl=xx")).html)).toBe(`${BASE}/bole-mobile`);
+  });
+
+  it("home, about and apply: real pages that open the bot", async () => {
+    const home = await page("/");
+    expect(home.r.status).toBe(200);
+    expect(telegram(home.html)).toContain("tg://resolve?domain=yenestorebot&startapp");
+    expect(home.html).toContain("Peace phone");
+    expect(data(home.html).map((d) => d["@type"])).toEqual(["Organization", "WebSite"]);
+    const apply = await page("/apply");
+    expect(telegram(apply.html)).toContain("tg://resolve?domain=yenestorebot&startapp=apply");
+    const about = await page("/about");
+    expect(about.r.status).toBe(200);
+    const faq = data(about.html).find((d) => d["@type"] === "FAQPage");
+    expect(faq.mainEntity.length).toBeGreaterThan(5);
+    expect(faq.mainEntity[0]).toMatchObject({ "@type": "Question", acceptedAnswer: { "@type": "Answer" } });
+    const am = await page("/about?hl=am");
+    expect(am.html).toContain("የኔ ስቶር ምንድን ነው?");
+  });
+
+  it("the home lists no shops while the marketplace is off", async () => {
+    const admin = await makeUser();
+    await db.insert(platformStaff).values({ userId: admin.id, role: "super_admin" });
+    await setSwitch(admin.id, "marketplace", false, null);
+    const { html } = await page("/");
+    expect(html).not.toContain("Peace phone");
+  });
+
+  it("capitals still work, and the page names the lower-case address", async () => {
+    const { r, html } = await page("/Bole-Mobile");
+    expect(r.status).toBe(200);
+    expect(canonical(html)).toBe(`${BASE}/bole-mobile`);
   });
 
   it("a shop buyers can't see looks exactly like a mistyped link", async () => {
-    const typo = await (await get("/no-such-shop")).text();
-    expect(refreshTo(typo)).toBe("https://t.me/yenestorebot?startapp");
+    const typo = await page("/no-such-shop");
+    expect(typo.r.status).toBe(404);
+    expect(typo.html).toContain('content="noindex, follow"');
     for (const status of ["setup", "paused", "closed"] as const) {
       await db.update(shops).set({ status }).where(eq(shops.id, bole.shopId));
-      const html = await (await get("/bole-mobile")).text();
-      expect(html).toBe(typo);
-      expect(html).not.toContain("Peace phone");
-      const item = await (await get(`/bole-mobile/${bole.productPublicIds[0]}`)).text();
-      expect(item).toBe(typo);
+      clearSiteCache();
+      const shop = await page("/bole-mobile");
+      expect(shop.r.status).toBe(404);
+      expect(shop.html).toBe(typo.html);
+      expect(shop.html).not.toContain("Peace phone");
+      const item = await page(`/bole-mobile/${bole.productPublicIds[0]}`);
+      expect(item.r.status).toBe(404);
+      expect(item.html).toBe(typo.html);
     }
   });
 
-  it("an item no longer on sale leads to its shop", async () => {
+  it("an item no longer on sale says so and leads to its shop", async () => {
     await db.update(products).set({ status: "hidden" }).where(eq(products.shopId, bole.shopId));
-    const html = await (await get(`/bole-mobile/${bole.productPublicIds[0]}`)).text();
+    const { r, html } = await page(`/bole-mobile/${bole.productPublicIds[0]}`);
+    expect(r.status).toBe(404);
+    expect(r.headers.get("x-robots-tag")).toBe("noindex");
     expect(html).not.toContain("iPhone 13");
-    expect(refreshTo(html)).toBe("https://t.me/yenestorebot?startapp=bole-mobile");
+    expect(hrefs(html)).toContain(`${BASE}/bole-mobile`);
   });
 
-  it("only ever sends people to our bot, whatever the address says", async () => {
+  it("a shop whose owner turned listing off still works by link but asks not to be listed", async () => {
+    await db.update(shops).set({ searchListed: false }).where(eq(shops.id, bole.shopId));
+    const shop = await page("/bole-mobile");
+    expect(shop.r.status).toBe(200);
+    expect(shop.html).toContain("Peace phone");
+    expect(shop.r.headers.get("x-robots-tag")).toBe("noindex");
+    expect(shop.html).toContain('content="noindex, follow"');
+    expect(data(shop.html)).toEqual([]);
+    const item = await page(`/bole-mobile/${bole.productPublicIds[0]}`);
+    expect(item.r.headers.get("x-robots-tag")).toBe("noindex");
+    expect(data(item.html)).toEqual([]);
+    expect((await page("/")).html).not.toContain("Peace phone");
+    expect(await (await get("/sitemap-pages.xml")).text()).not.toContain("bole-mobile");
+    expect(await (await get("/sitemap-items-1.xml")).text()).not.toContain("bole-mobile");
+  });
+
+  it("only ever links to our own pages and our bot, whatever the address says", async () => {
     for (const path of [
+      "/bole-mobile",
+      `/bole-mobile/${bole.productPublicIds[0]}`,
       "/bole-mobile/%22%3E%3Cscript%3E",
       "/evil.com",
       "/%2F%2Fevil.com",
       "/bole-mobile?url=https://evil.com",
       "/apply?next=https://evil.com",
+      "/?hl=%22%3E%3Cscript%3E",
     ]) {
       const r = await get(path);
-      // Each one either is a Yene Store page that goes to our bot, or isn't a page at all.
       expect([200, 404]).toContain(r.status);
-      if (r.status === 404) {
-        expect(r.headers.get("content-type")).toContain("application/json");
-        continue;
-      }
-      const to = refreshTo(await r.text());
-      expect(to?.startsWith("https://t.me/yenestorebot?startapp")).toBe(true);
+      if (r.headers.get("content-type")?.includes("application/json")) continue;
+      const html = await r.text();
+      expect(html).not.toContain("<script>");
+      for (const h of hrefs(html))
+        expect(
+          h === "/favicon.svg" ||
+            h === "https://telegram.org/apps" ||
+            h.startsWith(`${BASE}/`) ||
+            h.startsWith("tg://resolve?domain=yenestorebot&startapp"),
+        ).toBe(true);
     }
   });
 
-  it("names are escaped", async () => {
-    await db.update(shops).set({ name: `"><img src=x onerror=alert(1)>` }).where(eq(shops.id, bole.shopId));
-    const html = await (await get("/bole-mobile")).text();
+  it("a shop's old code moves to its new one, in the same language", async () => {
+    await db.insert(shopCodes).values({ code: "old-bole", shopId: bole.shopId });
+    const r = await get("/old-bole");
+    expect(r.status).toBe(301);
+    expect(r.headers.get("location")).toBe(`${BASE}/bole-mobile`);
+    const id = bole.productPublicIds[0]!;
+    const item = await get(`/Old-Bole/${id}?hl=am`);
+    expect(item.status).toBe(301);
+    expect(item.headers.get("location")).toBe(`${BASE}/bole-mobile/${id}?hl=am`);
+    // A closed shop's old code looks like any mistyped link.
+    await db.update(shops).set({ status: "closed" }).where(eq(shops.id, bole.shopId));
+    clearSiteCache();
+    expect((await get("/old-bole")).status).toBe(404);
+  });
+
+  it("names are escaped, in the page and in its data", async () => {
+    await db
+      .update(shops)
+      .set({ name: `"><img src=x onerror=alert(1)></script>` })
+      .where(eq(shops.id, bole.shopId));
+    const { html } = await page("/bole-mobile");
     expect(html).not.toContain("<img src=x");
     expect(html).toContain("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;");
+    // The data block can't be closed early: its only "</script>" is its own end.
+    expect(html.match(/<\/script>/g)?.length).toBe(data(html).length);
+    expect(data(html).find((d) => d["@type"] === "Store").name).toBe(
+      `"><img src=x onerror=alert(1)></script>`,
+    );
   });
 
-  it("preview fetchers get the preview without being sent on", async () => {
-    const html = await (await get("/bole-mobile", { ua: "TelegramBot (like TwitterBot)" })).text();
-    expect(og(html, "title")).toBe("Peace phone");
-    expect(refreshTo(html)).toBeNull();
-    const wa = await (await get("/bole-mobile", { ua: "WhatsApp/2.24.1 A" })).text();
-    expect(refreshTo(wa)).toBeNull();
-    // Telegram's own in-app browser is a person, not a preview fetcher.
-    const person = await (
-      await get("/bole-mobile", {
-        ua: "Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36 Telegram-Android/11.5",
-      })
-    ).text();
-    expect(refreshTo(person)).toBe("https://t.me/yenestorebot?startapp=bole-mobile");
-  });
-
-  it("past 60 look-ups a minute from one address, links still open the bot but nothing is looked up", async () => {
+  it("past 120 look-ups a minute from one address: try again, but the bot still opens", async () => {
     const from = "10.200.0.1";
-    for (let i = 0; i < 60; i++) expect((await get(`/shop-${i}x`, { from })).status).toBe(200);
+    for (let i = 0; i < 120; i++) expect((await get(`/shop-${i}x`, { from })).status).toBe(404);
     const id = bole.productPublicIds[0]!;
     const shop = await get("/bole-mobile", { from });
-    expect(shop.status).toBe(200);
+    expect(shop.status).toBe(429);
+    expect(shop.headers.get("retry-after")).toBe("60");
     expect(shop.headers.get("cache-control")).toBe("no-store");
     const html = await shop.text();
-    expect(refreshTo(html)).toBe("https://t.me/yenestorebot?startapp=bole-mobile");
+    expect(telegram(html)).toContain("tg://resolve?domain=yenestorebot&startapp=bole-mobile");
     // No name, so the page tells nothing: an open shop and a missing one look the same.
     expect(html).not.toContain("Peace phone");
     expect(await (await get("/no-such-shop", { from })).text()).toBe(
       html.replace(/bole-mobile/g, "no-such-shop"),
     );
-    expect(refreshTo(await (await get(`/bole-mobile/${id}`, { from })).text())).toBe(
-      `https://t.me/yenestorebot?startapp=bole-mobile_p${id}`,
+    expect(telegram(await (await get(`/bole-mobile/${id}`, { from })).text())).toContain(
+      `tg://resolve?domain=yenestorebot&startapp=bole-mobile_p${id}`,
     );
-    // Another address still gets the full preview.
-    expect(og(await (await get("/bole-mobile", { from: "10.200.0.2" })).text(), "title")).toBe("Peace phone");
+    // Another address still gets the page, and a page kept from a minute ago costs nothing.
+    expect((await get("/bole-mobile", { from: "10.200.0.2" })).status).toBe(200);
+    expect((await get("/bole-mobile", { from })).status).toBe(200);
+  });
+});
+
+describe("robots.txt, sitemaps, llms.txt", () => {
+  it("search and AI search may read; AI training bots may not", async () => {
+    const r = await get("/robots.txt");
+    expect(r.headers.get("content-type")).toContain("text/plain");
+    const txt = await r.text();
+    const groups = txt.split(/\n\n+/);
+    const training = groups.find((g) => g.includes("User-agent: GPTBot"))!;
+    for (const bot of ["GPTBot", "ClaudeBot", "Google-Extended", "Applebot-Extended", "CCBot"])
+      expect(training).toContain(`User-agent: ${bot}`);
+    expect(training).toContain("Disallow: /");
+    const all = groups.find((g) => g.includes("User-agent: *"))!;
+    expect(all).toContain("Allow: /v1/share/img/");
+    expect(all).toContain("Disallow: /v1/");
+    expect(all).not.toMatch(/^Disallow: \/$/m);
+    // Only /health itself: a shop whose code starts with "health" is still readable.
+    expect(all).toMatch(/^Disallow: \/health\$$/m);
+    // AI search bots aren't named in the training group, so they follow "*".
+    for (const bot of ["OAI-SearchBot", "Claude-SearchBot", "PerplexityBot", "Googlebot"])
+      expect(training).not.toContain(`User-agent: ${bot}\n`);
+    expect(txt).toContain(`Sitemap: ${BASE}/sitemap.xml`);
   });
 
-  it("people and preview fetchers are cached apart", async () => {
-    expect((await get("/bole-mobile")).headers.get("vary")).toContain("User-Agent");
+  it("the sitemaps list every open listed shop and item, in both languages", async () => {
+    const index = await (await get("/sitemap.xml")).text();
+    expect(index).toContain(`<loc>${BASE}/sitemap-pages.xml</loc>`);
+    expect(index).toContain(`<loc>${BASE}/sitemap-items-1.xml</loc>`);
+    expect(index).not.toContain("sitemap-items-2.xml");
+    const pages = await (await get("/sitemap-pages.xml")).text();
+    expect(pages).toContain(`<loc>${BASE}/bole-mobile</loc>`);
+    expect(pages).toContain(`<loc>${BASE}/bole-mobile?hl=am</loc>`);
+    expect(pages).toContain(`<loc>${BASE}/about</loc>`);
+    const id = bole.productPublicIds[0]!;
+    const items = await (await get("/sitemap-items-1.xml")).text();
+    expect(items).toContain(`<loc>${BASE}/bole-mobile/${id}</loc>`);
+    expect((await get("/sitemap-items-2.xml")).status).toBe(404);
+    // A closed shop and a hidden item leave the sitemap.
+    const other = await makeShop("kidus", owner, [{ name: "Scarf", priceSantim: 50_000, stock: 1 }], {
+      status: "closed",
+    });
+    await db.update(products).set({ status: "hidden" }).where(eq(products.shopId, bole.shopId));
+    clearSiteCache();
+    expect(await (await get("/sitemap-pages.xml")).text()).not.toContain("kidus");
+    const after = await (await get("/sitemap-items-1.xml")).text();
+    expect(after).not.toContain(id);
+    expect(after).not.toContain(other.productPublicIds[0]);
   });
 
-  it("share pictures may be shown on a short link page at another address", async () => {
+  it("with the marketplace off, the sitemap lists only Yene Store's own pages", async () => {
+    const admin = await makeUser({ name: "Admin" });
+    await db.insert(platformStaff).values({ userId: admin.id, role: "super_admin" });
+    await setSwitch(admin.id, "marketplace", false, null);
+    clearSiteCache();
+    const pages = await (await get("/sitemap-pages.xml")).text();
+    expect(pages).toContain(`<loc>${BASE}/about</loc>`);
+    expect(pages).not.toContain("bole-mobile");
+    expect(await (await get("/sitemap-items-1.xml")).text()).not.toContain("bole-mobile");
+  });
+
+  it("a page number past the end is not found, without asking the database again", async () => {
+    expect((await get("/sitemap-items-1.xml")).status).toBe(200);
+    expect((await get("/sitemap-items-9999.xml")).status).toBe(404);
+    expect((await get("/sitemap-items-2.xml")).status).toBe(404);
+  });
+
+  it("a shop whose code is one of our own pages is never listed", async () => {
+    await makeShop("health", owner, [{ name: "Vitamins", priceSantim: 10_000, stock: 3 }]);
+    clearSiteCache();
+    expect(await (await get("/sitemap-pages.xml")).text()).not.toContain(`${BASE}/health<`);
+    expect(await (await get("/sitemap-items-1.xml")).text()).not.toContain(`${BASE}/health/`);
+  });
+
+  it("llms.txt and the icon", async () => {
+    const llms = await get("/llms.txt");
+    expect(llms.status).toBe(200);
+    const txt = await llms.text();
+    expect(txt.startsWith("# Yene Store")).toBe(true);
+    expect(txt).toContain(`${BASE}/about`);
+    expect(txt).toContain("https://t.me/yenestorebot");
+    const icon = await get("/favicon.svg");
+    expect(icon.headers.get("content-type")).toBe("image/svg+xml");
+    expect((await get("/favicon.ico")).status).toBe(301);
+  });
+
+  it("share pictures may be shown on a page at another address", async () => {
     const r = await get("/v1/share/img/y/home.jpg");
     expect(r.status).toBe(200);
     expect(r.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
@@ -167,5 +394,28 @@ describe("short links", () => {
     expect(v1.headers.get("content-type")).toContain("application/json");
     const tg = await get("/telegram/webhook");
     expect(tg.headers.get("content-type") ?? "").not.toContain("text/html");
+  });
+});
+
+describe("Show my shop on Google (owner)", () => {
+  it("only the owner sees and changes it, and the change is recorded", async () => {
+    const manager = await makeUser();
+    await db.insert(shopMembers).values({ shopId: bole.shopId, userId: manager.id, role: "manager" });
+    const call = (user: User, init: RequestInit = {}) =>
+      app.request("/v1/manage/bole-mobile/search", { ...init, headers: bearer(user) });
+    expect(await (await call(owner)).json()).toEqual({ listed: true });
+    expect((await call(manager)).status).toBe(403);
+    const off = await call(manager, { method: "PUT", body: JSON.stringify({ listed: false }) });
+    expect(off.status).toBe(403);
+    const saved = await call(owner, { method: "PUT", body: JSON.stringify({ listed: false }) });
+    expect(await saved.json()).toEqual({ listed: false });
+    const [s] = await db.select().from(shops).where(eq(shops.id, bole.shopId));
+    expect(s!.searchListed).toBe(false);
+    const logged = await db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.shopId, bole.shopId), eq(auditLog.action, "shop.search_listing")));
+    expect(logged.map((l) => l.data)).toEqual([{ listed: false }]);
+    expect((await call(owner, { method: "PUT", body: JSON.stringify({ listed: "no" }) })).status).toBe(422);
   });
 });
