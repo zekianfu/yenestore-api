@@ -769,7 +769,7 @@ ${kindsBand(kinds, hl)}
 <div class="words disp" aria-label="${e(kinds.map((k) => k[hl] || k.en).join(", "))}">${kinds
     .map((k) => `<span>${e(k[hl] || k.en)}</span>`)
     .join("")}</div>
-<div class="p2-art"><img class="p2-pic" src="/_w/still-1200.webp" srcset="/_w/still-640.webp 640w, /_w/still-1200.webp 1200w" sizes="(min-width:900px) 480px, 92vw" width="1200" height="800" loading="lazy" alt="${e(WEB_PICS.still.alt[hl])}">${picture(ctx, p2 ?? p1, "front")}</div>
+<div class="p2-art"><img class="p2-pic" src="/_w/still-1200.webp" srcset="/_w/still-640.webp 640w, /_w/still-1200.webp 1200w" sizes="(min-width:900px) 480px, 92vw" width="1200" height="800" loading="lazy" alt="${e(WEB_PICS.still.alt[hl])}">${(p2 ?? p1)?.photo ? picture(ctx, p2 ?? p1, "front") : ""}</div>
 <div class="p2-foot"><a class="btn primary" href="${e(tg)}">${e(W.openTelegram[hl])}</a></div>
 </div>${counter(2, N)}</section>
 <section class="panel p3"><div class="half dark"><div class="in">

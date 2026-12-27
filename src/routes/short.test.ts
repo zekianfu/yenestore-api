@@ -191,6 +191,8 @@ describe("web pages", () => {
       expect(html).toContain('src="/_w/bag-1000.webp"');
       expect(html).toContain('class="p2-pic" src="/_w/still-1200.webp"');
       expect(html).toContain('class="p3-hand" src="/_w/hand-900.webp"');
+      // Without a real item photo the item card is left out, never an empty card on the photo.
+      expect(html).not.toContain('class="front nopic"');
       expect(html).toContain("<span>YENE</span> <span>STORE</span>");
       // The band rolls the same kinds the next section lists, in the page's language.
       const kinds = /class="words disp" aria-label="([^"]*)"/.exec(html)![1]!.split(", ");
