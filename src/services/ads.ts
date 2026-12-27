@@ -698,7 +698,13 @@ const LIST = 60;
 
 /** My ads and what Promote needs: prices, how to pay, and when a banner place is free. */
 export async function shopAds(shopId: ShopId) {
-  const [settings, billing, on] = await Promise.all([getAdSettings(), getBilling(), isOn("ads")]);
+  const [settings, billing, on, marketplace, [shop]] = await Promise.all([
+    getAdSettings(),
+    getBilling(),
+    isOn("ads"),
+    isOn("marketplace"),
+    db.select({ status: shops.status }).from(shops).where(eq(shops.id, shopId)),
+  ]);
   const rows = await db
     .select({
       ad: ads,
@@ -721,6 +727,10 @@ export async function shopAds(shopId: ShopId) {
     settings[place].lengths.filter((l) => l.on).map(({ minutes, priceSantim }) => ({ minutes, priceSantim }));
   return {
     on,
+    // Ads only show, and can only be bought, while the marketplace is on too.
+    marketplace,
+    // Only a shop open to buyers can run an ad.
+    shopOpen: shop?.status === "open",
     lengths: { banner: offered("banner"), search: offered("search"), listing: offered("listing") },
     aheadDays: settings.aheadDays,
     methods: payMethods(billing),
@@ -800,6 +810,9 @@ export async function listAds(tab: AdTab) {
     counts: counts!,
     settings: await getAdSettings(),
     on: await isOn("ads"),
+    marketplace: await isOn("marketplace"),
+    // Shops can only buy ads once there is somewhere to pay (the Paywall page's Telebirr or bank).
+    methods: payMethods(await getBilling()),
   };
 }
 

@@ -10,11 +10,22 @@ import {
   platformSettings,
   platformStaff,
   shopMembers,
+  shops,
   users,
 } from "../db/schema";
 import { pick } from "../lib/say";
 import { bearer, makeShop, makeUser, resetDb, type TestShop } from "../test/fixtures";
-import { AD_DAYS, adPrice, adSweep, approveAd, cleanWords, rejectAd, setAdSettings, stopAd } from "./ads";
+import {
+  AD_DAYS,
+  adPrice,
+  adSweep,
+  approveAd,
+  cleanWords,
+  listAds,
+  rejectAd,
+  setAdSettings,
+  stopAd,
+} from "./ads";
 import { setBilling } from "./billing";
 import { placeOrder } from "./orders";
 import { setSwitch } from "./switches";
@@ -179,6 +190,23 @@ describe("ads: the owner sends one and staff check it", () => {
     const [pay] = await db.select().from(payments).where(eq(payments.adId, ad.id));
     expect(pay!.status).toBe("to_refund");
     expect((await messagesTo(owner)).some((m) => m.includes("will send the money back"))).toBe(true);
+  });
+});
+
+describe("ads: staff see why shops can't buy", () => {
+  it("the staff list says where shops can pay, and nothing once the number is removed", async () => {
+    expect((await listAds("check")).methods).toEqual(["telebirr"]);
+    await setBilling(admin.id, { payTo: { telebirrNumber: null, telebirrName: null } });
+    expect((await listAds("check")).methods).toEqual([]);
+  });
+  it("shops and staff are told when the marketplace is off or the shop isn't open", async () => {
+    const { shopAds } = await import("./ads");
+    expect(await shopAds(bole.shopId)).toMatchObject({ on: true, marketplace: true, shopOpen: true });
+    await setSwitch(admin.id, "marketplace", false, null);
+    expect(await shopAds(bole.shopId)).toMatchObject({ on: true, marketplace: false });
+    expect(await listAds("check")).toMatchObject({ on: true, marketplace: false });
+    await db.update(shops).set({ status: "paused" }).where(eq(shops.id, bole.shopId));
+    expect((await shopAds(bole.shopId)).shopOpen).toBe(false);
   });
 });
 
