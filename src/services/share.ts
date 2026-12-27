@@ -135,6 +135,47 @@ export async function shareResult(target: ShareTarget, lang: Lang): Promise<Inli
   );
 }
 
+/**
+ * What a short link's page shows in a preview (Telegram, WhatsApp, Facebook) and where it then
+ * sends the visitor. Null for anything buyers can't see (a missing, hidden, paused or closed
+ * shop; an item not on sale), so the page can't tell those apart from a mistyped link.
+ */
+export interface LinkPreview {
+  title: string;
+  description: string;
+  image: string;
+  /** Telegram's start parameter for the Mini App, checked against the shop code format. */
+  startapp: string;
+}
+
+export async function linkPreview(code: string, productId?: string): Promise<LinkPreview | null> {
+  const shop = await openShop(code);
+  if (!shop) return null;
+  if (productId === undefined) {
+    const where = place(shop);
+    return {
+      title: shop.name,
+      description: where ? `${where} · Yene Store` : "Yene Store",
+      image: imageUrl("s", shop.code, shop.logo),
+      startapp: shop.code,
+    };
+  }
+  const p = await liveProduct(shop.id, productId);
+  if (!p) return null;
+  const photo = await firstPhoto(shop.id, p.id);
+  const price =
+    p.low && p.high && p.low !== p.high ? `from ${formatEtb(p.low)}` : p.low ? formatEtb(p.low) : "";
+  return {
+    title: p.name,
+    description: [price, shop.name].filter(Boolean).join(" · "),
+    image: imageUrl("p", p.publicId, photo ?? shop.logo),
+    startapp: `${shop.code}_p${p.publicId}`,
+  };
+}
+
+/** The Yene Store card picture, for the home and sign-up links. */
+export const yeneCardImage = () => imageUrl("y", "home", null);
+
 let api: Api | null = null;
 
 /** Saves the card with Telegram for this person to send; the Mini App then opens the share box. */

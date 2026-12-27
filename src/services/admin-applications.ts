@@ -12,12 +12,12 @@ import {
   users,
   type PlatformRole,
 } from "../db/schema";
-import { env } from "../env";
+import { env, shortLinkBase } from "../env";
 import { ApiError } from "../lib/errors";
 import { isUniqueViolation } from "../lib/db-errors";
 import { randomId } from "../lib/ids";
 import { both, dayBoth } from "../lib/say";
-import { isValidShopCode, shopLink } from "../lib/start-param";
+import { isValidShopCode, shortShopLink } from "../lib/start-param";
 import { missing, REAPPLY_DAYS } from "./apply";
 import { queueMessage } from "./queue";
 import { readPaper, type PaperKind } from "./storage";
@@ -398,10 +398,10 @@ function approveTx(id: number, reviewerId: number) {
       dedupeKey: `app${a.id}:approved`,
       text: both(
         `Good news, ${u.firstName}! ${a.shopName} is approved.\n` +
-          `Your shop link is ready: ${shopLink(env.TELEGRAM_BOT_USERNAME, code)}\n` +
+          `Your shop link is ready: ${shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, code)}\n` +
           `Add your logo and first products. Buyers will not see the shop until you open it.`,
         `መልካም ዜና፣ ${u.firstName}! ${a.shopName} ጸድቋል።\n` +
-          `የሱቅዎ ሊንክ ዝግጁ ነው፦ ${shopLink(env.TELEGRAM_BOT_USERNAME, code)}\n` +
+          `የሱቅዎ ሊንክ ዝግጁ ነው፦ ${shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, code)}\n` +
           `አርማዎንና የመጀመሪያ ምርቶችዎን ያስገቡ። ሱቁን እስኪከፍቱት ድረስ ገዢዎች አያዩትም።`,
       ),
       buttons: [[{ text: both("Set up my shop", "ሱቄን አዘጋጅ"), url: link(`manage_${code}`) }]],

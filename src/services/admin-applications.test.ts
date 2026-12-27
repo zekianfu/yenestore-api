@@ -226,7 +226,8 @@ describe("approve", () => {
 
     const told = (await messagesTo(seller!)).find((m) => m.text.startsWith("Good news"))!;
     expect(told.text).toContain("Good news, Selam! Bole Mobile is approved.");
-    expect(told.text).toContain("startapp=bole\n");
+    // The link to share is the short one; the button opens the app directly.
+    expect(told.text).toContain("http://localhost:4100/bole\n");
     expect(told.reply_markup!.inline_keyboard[0]![0]!.url).toMatch(/startapp=manage_bole$/);
   });
 

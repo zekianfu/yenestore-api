@@ -13,11 +13,11 @@ import {
   variants,
 } from "../db/schema";
 import { inShop, type ShopId } from "../db/scope";
-import { env } from "../env";
+import { env, shortLinkBase } from "../env";
 import { ApiError } from "../lib/errors";
 import { isUniqueViolation } from "../lib/db-errors";
 import { both, pick } from "../lib/say";
-import { isValidShopCode, shopLink } from "../lib/start-param";
+import { isValidShopCode, shopLink, shortShopLink } from "../lib/start-param";
 import { cutText, normalizeEtPhone } from "../lib/text";
 import { languagesOf, queueMessage } from "./queue";
 import { isOn, requireOn } from "./switches";
@@ -76,7 +76,7 @@ async function checklist(shopId: ShopId, conn: Conn = db) {
     view: {
       code: shop.code,
       status: shop.status,
-      link: shopLink(env.TELEGRAM_BOT_USERNAME, shop.code),
+      link: shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, shop.code),
       required,
       done,
       total: Object.keys(required).length,
@@ -265,7 +265,8 @@ async function queueShareKit(
   shop: { id: number; name: string; code: string },
   key: string,
 ) {
-  const link = shopLink(env.TELEGRAM_BOT_USERNAME, shop.code);
+  // The short link is what people read, forward and print; the button opens the app directly.
+  const link = shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, shop.code);
   const t = shareTexts(shop.name, link);
   const tAm = shareTextsAm(shop.name, link);
   await queueMessage(conn, {
@@ -298,7 +299,12 @@ async function queueShareKit(
     dedupeKey: `${key}:3`,
     text: both(t.post, tAm.post),
     buttons: [
-      [{ text: both(cutText(`Open ${shop.name}`, 60), cutText(`${shop.name}ን ክፈት`, 60)), url: link }],
+      [
+        {
+          text: both(cutText(`Open ${shop.name}`, 60), cutText(`${shop.name}ን ክፈት`, 60)),
+          url: shopLink(env.TELEGRAM_BOT_USERNAME, shop.code),
+        },
+      ],
     ],
   });
 }
@@ -333,7 +339,7 @@ export async function getShareKit(shopId: ShopId) {
   if (!shop) throw new ApiError(404, "not_found", "Shop not found.");
   if (shop.status === "setup" || shop.status === "closed")
     throw new ApiError(409, "conflict", "The share kit is ready once the shop is open.");
-  const link = shopLink(env.TELEGRAM_BOT_USERNAME, shop.code);
+  const link = shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, shop.code);
   return {
     link,
     post: shareTexts(shop.name, link).post,

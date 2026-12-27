@@ -210,18 +210,20 @@ describe("discounts", () => {
     });
   });
 
-  it("the shop and each item carry their Telegram link for the Share button", async () => {
+  it("the shop and each item carry their short link for the Share button", async () => {
     const { publicId } = await createProduct(A.shop, A.shopId, owner!.id, onSale());
     const shop = (await (await call(`/v1/shops/${A.shop.code}`, { headers: bearer(buyer!) })).json()) as {
       shop: { link: string };
     };
-    expect(shop.shop.link).toMatch(new RegExp(`^https://t\\.me/[A-Za-z0-9_]+\\?startapp=${A.shop.code}$`));
+    expect(shop.shop.link).toBe(`http://localhost:4100/${A.shop.code}`);
     const item = (await (
       await call(`/v1/shops/${A.shop.code}/products/${publicId}`, { headers: bearer(buyer!) })
     ).json()) as { link: string; publicId: string };
-    expect(item.link).toBe(`${shop.shop.link}_p${publicId}`);
-    // The link opens that item (the same parser the app's start uses).
-    expect(parseStartParam(item.link.split("startapp=")[1]!)).toMatchObject({
+    expect(item.link).toBe(`${shop.shop.link}/${publicId}`);
+    // The short link's page sends people to that item in the bot (the same parser the app's start uses).
+    const page = await (await call(new URL(item.link).pathname)).text();
+    const to = /http-equiv="refresh" content="0; url=([^"]+)"/.exec(page)![1]!;
+    expect(parseStartParam(to.split("startapp=")[1]!)).toMatchObject({
       kind: "product",
       code: A.shop.code,
       productId: publicId,

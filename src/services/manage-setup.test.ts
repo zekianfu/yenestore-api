@@ -58,7 +58,7 @@ describe("setup checklist", () => {
     expect(s.done).toBe(4);
     expect(s.total).toBe(5);
     expect(s.canOpen).toBe(false);
-    expect(s.link).toMatch(/\?startapp=kidus$/);
+    expect(s.link).toBe("http://localhost:4100/kidus");
     expect(s.optional).toEqual({ logo: false, policies: false, team: true });
     expect((await call("/v1/manage/kidus/setup", stranger)).status).toBe(403);
   });
@@ -148,7 +148,8 @@ describe("opening the shop", () => {
     expect(shop!.openedAt).not.toBeNull();
     const kit = await outboxFor(owner.id);
     expect(kit.map((m) => m.method)).toEqual(["sendMessage", "sendQrPhoto", "sendMessage"]);
-    expect(String(kit[1]!.payload.link)).toMatch(/\?startapp=kidus$/);
+    // The QR code prints the short link.
+    expect(String(kit[1]!.payload.link)).toBe("http://localhost:4100/kidus");
     // The post to forward uses a plain link button, never a Mini App button.
     const buttons = (
       kit[2]!.payload.reply_markup as { inline_keyboard: Array<Array<Record<string, string>>> }
@@ -207,7 +208,7 @@ describe("share kit", () => {
     const res = await call("/v1/manage/kidus/share", staff);
     expect(res.status).toBe(200);
     const kit = await json(res);
-    expect(kit.link).toMatch(/\?startapp=kidus$/);
+    expect(kit.link).toBe("http://localhost:4100/kidus");
     expect(kit.qr).toMatch(/^data:image\/png;base64,/);
     expect(kit.post).toContain(kit.link);
 

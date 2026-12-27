@@ -60,6 +60,9 @@ const RESERVED = new Set([
   "start",
   "settings",
   "alerts",
+  // Paths this server already answers, so they can't be short links (routes/short.ts).
+  "health",
+  "telegram",
 ]);
 
 export function isValidShopCode(code: string): boolean {
@@ -121,6 +124,25 @@ export function parseStartParam(raw: string | undefined): Entry {
   const order = /^o([A-Za-z0-9]{10})$/.exec(rest);
   if (order) return { kind: "order", code, orderId: order[1]! };
   return { kind: "unknown" };
+}
+
+/**
+ * Short links, answered by this server (routes/short.ts), for what people share, copy, print or
+ * read in a message: <base>/apply, <base>/<shop>, <base>/<shop>/<item>, and <base> for Yene Store.
+ * Buttons inside Telegram keep the t.me links below, which open the app without a browser step.
+ * A shop whose code is one of this server's own paths (made before it was reserved) keeps t.me.
+ */
+const ROUTE_TAKEN = new Set(["health", "telegram"]);
+export function shortHomeLink(base: string): string {
+  return base;
+}
+export function shortShopLink(base: string, bot: string, code: string): string {
+  return ROUTE_TAKEN.has(code) ? shopLink(bot, code) : `${base}/${code}`;
+}
+export function shortProductLink(base: string, bot: string, code: string, productPublicId: string): string {
+  return ROUTE_TAKEN.has(code)
+    ? productLink(bot, code, productPublicId)
+    : `${base}/${code}/${productPublicId}`;
 }
 
 /** Yene Store itself: opens the app on the marketplace home (Telegram's "main Mini App" link). */

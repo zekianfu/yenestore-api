@@ -11,6 +11,7 @@ import { env } from "./env";
 import { ApiError, errorBody } from "./lib/errors";
 import { errorIn, fieldsIn, langOf } from "./lib/i18n-errors";
 import { log } from "./lib/logger";
+import { mountShortLinks } from "./routes/short";
 import { telegramWebhook } from "./routes/telegram";
 import { v1 } from "./routes/v1";
 
@@ -21,6 +22,7 @@ import { v1 } from "./routes/v1";
  *   /v1/session          Telegram initData → API session
  *   /v1/...              Mini App endpoints (buyer and manage), session required
  *   /telegram/webhook    bot updates (production; local development polls instead)
+ *   /, /apply, /<shop>, /<shop>/<item>   short links: a preview page that opens the bot
  */
 /** A join link's token (shop team or Yene Store staff) is a secret until used: never logged. */
 export const logPath = (path: string) => path.replace(/^(\/v1\/(?:staff-)?join\/)[^/]+/, "$1…");
@@ -40,6 +42,12 @@ export function createApp() {
       status: c.res.status,
       ms: Math.round(performance.now() - start),
     });
+  });
+  // Share pictures are public and shown on short link pages, which may live on another address
+  // (SHORT_LINK_URL). Registered before secureHeaders, so this runs after it and has the last word.
+  app.use("/v1/share/img/*", async (c, next) => {
+    await next();
+    c.res.headers.set("Cross-Origin-Resource-Policy", "cross-origin");
   });
   app.use("*", secureHeaders({ crossOriginResourcePolicy: "same-site", xFrameOptions: "DENY" }));
   app.use(
@@ -90,6 +98,8 @@ export function createApp() {
 
   app.route("/v1", v1);
   app.route("/telegram", telegramWebhook);
+  // Last: short links (/apply, /<shop>, /<shop>/<item>) never answer for the paths above.
+  mountShortLinks(app);
 
   app.notFound((c) => c.json(errorBody("not_found", "Not found"), 404));
   app.onError((err, c) => {

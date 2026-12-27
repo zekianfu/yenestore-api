@@ -37,6 +37,12 @@ const schema = z.object({
   PUBLIC_API_URL: origin,
   /** Public URL of the Mini App. Also the CORS allow-list. */
   MINIAPP_URL: origin,
+  /**
+   * Where short links live: <this>/apply, <this>/<shop>, <this>/<shop>/<item>. This server answers
+   * them, so the address must point here. Empty = PUBLIC_API_URL; later, for example,
+   * https://yenestore.net (old links on the earlier address keep working: same server).
+   */
+  SHORT_LINK_URL: z.preprocess((v) => (v === "" ? undefined : v), origin.optional()),
 
   DATABASE_URL: z.url(),
   DATABASE_PREPARED_STATEMENTS: bool("true"),
@@ -167,6 +173,9 @@ function load(): Env {
     e.S3_PUBLIC_URL === `${e.S3_ENDPOINT?.replace(/\/+$/, "")}/${e.S3_BUCKET}`
   )
     problems.push("S3_PUBLIC_URL: set it to the bucket's own address when S3_FORCE_PATH_STYLE=false");
+  // Short links are answered at the root of this server, so the address can't carry a path.
+  if (e.SHORT_LINK_URL && new URL(e.SHORT_LINK_URL).pathname !== "/")
+    problems.push("SHORT_LINK_URL: must be an address only, like https://yenestore.net (no path)");
   // The bot only takes updates by webhook with a long secret, so nobody can post fake updates.
   if (e.BOT_MODE === "webhook" && (!e.TELEGRAM_WEBHOOK_SECRET || e.TELEGRAM_WEBHOOK_SECRET.length < 32))
     problems.push("TELEGRAM_WEBHOOK_SECRET: at least 32 random characters when BOT_MODE=webhook");
@@ -183,6 +192,7 @@ function load(): Env {
     for (const [k, v] of [
       ["MINIAPP_URL", e.MINIAPP_URL],
       ["PUBLIC_API_URL", e.PUBLIC_API_URL],
+      ["SHORT_LINK_URL", e.SHORT_LINK_URL ?? e.PUBLIC_API_URL],
     ] as const) {
       if (!v.startsWith("https://")) problems.push(`${k}: must be https in production`);
     }
@@ -203,5 +213,7 @@ export const env = load();
 export const isProd = env.NODE_ENV === "production";
 /** Offline placeholder token: sessions can be signed locally, nothing is ever sent to Telegram. */
 export const telegramOnline = !env.TELEGRAM_BOT_TOKEN.startsWith("0:");
+/** The start of every short link (no trailing slash). */
+export const shortLinkBase = env.SHORT_LINK_URL ?? env.PUBLIC_API_URL;
 /** Photo uploads work only when a bucket is configured. */
 export const storageReady = Boolean(env.S3_BUCKET);

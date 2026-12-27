@@ -1,12 +1,12 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { env } from "../env";
+import { env, shortLinkBase } from "../env";
 import { log } from "../lib/logger";
 import { ApiError } from "../lib/errors";
 import { clientIp, rateLimit, sharedRateLimit } from "../lib/rate-limit";
 import { scrubClientText } from "../lib/client-errors";
 import { issueSession } from "../lib/session";
-import { homeLink, parseStartParam, productLink, shopLink } from "../lib/start-param";
+import { parseStartParam, shortHomeLink, shortProductLink, shortShopLink } from "../lib/start-param";
 import { InitDataError, verifyInitData } from "../lib/telegram/init-data";
 import { verifySignedContact } from "../lib/telegram/contact";
 import { requireSession, type AuthEnv } from "../middleware/auth";
@@ -421,7 +421,7 @@ function meView(
     isAdmin: platformRole !== null,
     platformRole,
     // For "Share Yene Store" in the menu.
-    homeLink: homeLink(env.TELEGRAM_BOT_USERNAME),
+    homeLink: shortHomeLink(shortLinkBase),
   };
 }
 
@@ -558,7 +558,7 @@ v1.get("/shops/:code", async (c) => {
       // What the shop sells decides the product fields and how buyers act (kinds.png).
       kind: publicKind(kind),
       // What the Share button sends.
-      link: shopLink(env.TELEGRAM_BOT_USERNAME, shop.code),
+      link: shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, shop.code),
     },
     categories,
     zones,
@@ -605,7 +605,7 @@ v1.get("/shops/:code/products/:publicId", async (c) => {
   return c.json({
     ...product,
     // What the Share button sends.
-    link: productLink(env.TELEGRAM_BOT_USERNAME, shop.code, publicId.data),
+    link: shortProductLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, shop.code, publicId.data),
   });
 });
 

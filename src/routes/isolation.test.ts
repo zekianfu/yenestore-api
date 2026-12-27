@@ -169,8 +169,8 @@ describe("sign-in", () => {
     expect(json.me).toMatchObject({ id: 777, canMessage: true });
     const me = await call("/v1/me", { headers: { Authorization: `Bearer ${json.token}` } });
     expect(me.status).toBe(200);
-    // Yene Store's own link, for "Share Yene Store" in the menu.
-    expect(((await me.json()) as { homeLink: string }).homeLink).toBe("https://t.me/yenestorebot?startapp");
+    // Yene Store's own short link, for "Share Yene Store" in the menu (routes/short.ts answers it).
+    expect(((await me.json()) as { homeLink: string }).homeLink).toBe("http://localhost:4100");
   });
 
   it("refuses data older than an hour, forged data and missing sessions", async () => {

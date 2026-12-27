@@ -14,9 +14,9 @@ import {
   type PlatformRole,
 } from "../db/schema";
 import { inShop, trustedShopId } from "../db/scope";
-import { env } from "../env";
+import { env, shortLinkBase } from "../env";
 import { ApiError } from "../lib/errors";
-import { manageLink, shopLink } from "../lib/start-param";
+import { manageLink, shortShopLink } from "../lib/start-param";
 import { both, type Both } from "../lib/say";
 import { maskPhone } from "../lib/text";
 import { queueMessage } from "./queue";
@@ -214,7 +214,7 @@ export async function shopDetail(id: number, role: PlatformRole) {
     city: shop.city,
     area: shop.area,
     phone: showPhone(shop.phone),
-    link: shopLink(env.TELEGRAM_BOT_USERNAME, shop.code),
+    link: shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, shop.code),
     createdAt: shop.createdAt,
     openedAt: shop.openedAt,
     // Support can't open requests, so it isn't offered the link.
