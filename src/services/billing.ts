@@ -793,22 +793,94 @@ export async function markRefunded(id: number, staffId: number) {
     // A plan payment belongs to a shop: its owner is told the money is on its way back.
     if (p.shopId !== null) {
       const [shop] = await tx
-        .select({ name: shops.name, code: shops.code })
+        .select({ name: shops.name, code: shops.code, deletedAt: shops.deletedAt })
         .from(shops)
         .where(eq(shops.id, p.shopId));
-      for (const o of await ownersOf(p.shopId, tx))
+      if (shop?.deletedAt) {
+        // A deleted shop has no team or page left: tell the person who sent the receipt, no button.
         await queueMessage(tx, {
-          chatId: o,
-          dedupeKey: `pay${id}:refunded:${o}`,
+          chatId: p.submittedBy,
+          dedupeKey: `pay${id}:refunded:${p.submittedBy}`,
           text: both(
-            `We sent back your payment for ${shop!.name} (transaction ${p.reference}).`,
-            `ለ${shop!.name} የላኩትን ክፍያ መልሰን ልከናል (የግብይት ቁጥር ${p.reference})።`,
+            `We sent back your payment (transaction ${p.reference}).`,
+            `የላኩትን ክፍያ መልሰን ልከናል (የግብይት ቁጥር ${p.reference})።`,
           ),
-          buttons: [
-            [{ text: PLAN_AND_PAYMENTS, url: manageBillingLink(env.TELEGRAM_BOT_USERNAME, shop!.code) }],
-          ],
         });
+      } else
+        for (const o of await ownersOf(p.shopId, tx))
+          await queueMessage(tx, {
+            chatId: o,
+            dedupeKey: `pay${id}:refunded:${o}`,
+            text: both(
+              `We sent back your payment for ${shop!.name} (transaction ${p.reference}).`,
+              `ለ${shop!.name} የላኩትን ክፍያ መልሰን ልከናል (የግብይት ቁጥር ${p.reference})።`,
+            ),
+            buttons: [
+              [{ text: PLAN_AND_PAYMENTS, url: manageBillingLink(env.TELEGRAM_BOT_USERNAME, shop!.code) }],
+            ],
+          });
     }
+    return id;
+  });
+}
+
+/**
+ * Staff checked their Telebirr or bank account and this money never arrived, so there is nothing to
+ * send back: the receipt is closed as rejected, with the reason. Used for receipts a shop delete moved
+ * to Refunds before anyone checked them.
+ */
+export async function markNotReceived(id: number, staffId: number, note: string) {
+  const reason = note.trim().replace(/\s+/g, " ").slice(0, 300);
+  if (reason.length < 5)
+    throw new ApiError(422, "validation_failed", "Write a short reason for the owner.", { note: "Needed" });
+  return db.transaction(async (tx) => {
+    const [p] = await tx.select().from(payments).where(eq(payments.id, id)).for("update");
+    if (!p) throw new ApiError(404, "not_found", "Payment not found.");
+    if (p.status !== "to_refund")
+      throw new ApiError(409, "conflict", "This payment isn't waiting for a refund.");
+    // Only receipts a shop delete moved here unchecked; elsewhere staff already saw the money arrive.
+    const [gone] = await tx.execute<{ deleted: boolean }>(sql`
+      select exists (
+        select 1 from shops s
+        where s.deleted_at is not null
+          and (s.id = ${p.shopId} or s.id = (select a.shop_id from applications a where a.id = ${p.applicationId}))
+      ) or exists (
+        select 1 from ads ad join products pr on pr.shop_id = ad.shop_id and pr.id = ad.product_id
+        where ad.id = ${p.adId} and pr.deleted_at is not null
+      ) as deleted`);
+    if (!gone?.deleted)
+      throw new ApiError(
+        409,
+        "conflict",
+        "Only receipts of a deleted shop or product can be closed as not received.",
+      );
+    await tx
+      .update(payments)
+      .set({
+        status: "rejected",
+        note: reason,
+        decidedBy: staffId,
+        decidedAt: sql`now()`,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(payments.id, id));
+    await tx.insert(auditLog).values({
+      shopId: p.shopId,
+      actorUserId: staffId,
+      action: "billing.not_received",
+      target: `payment:${id}`,
+      data: { note: reason },
+    });
+    // The shop is deleted, so its team is gone: the person who sent the receipt is told.
+    for (const o of [p.submittedBy])
+      await queueMessage(tx, {
+        chatId: o,
+        dedupeKey: `pay${id}:not_received:${o}`,
+        text: both(
+          `We checked your payment (transaction ${p.reference}) and the money didn't reach Yene Store, so there is nothing to send back.\n\nReason: ${reason}`,
+          `ክፍያዎን (የግብይት ቁጥር ${p.reference}) አረጋግጠናል፤ ገንዘቡ የኔ ስቶር ጋር ስላልደረሰ የሚመለስ ነገር የለም።\n\nምክንያት፦ ${reason}`,
+        ),
+      });
     return id;
   });
 }
@@ -940,6 +1012,7 @@ export async function setShopBilling(shopId: number, actorId: number, patch: Sho
   return db.transaction(async (tx) => {
     const [shop] = await tx.select().from(shops).where(eq(shops.id, shopId)).for("update");
     if (!shop) throw new ApiError(404, "not_found", "Shop not found.");
+    if (shop.deletedAt) throw new ApiError(409, "conflict", "This shop was deleted.");
     const set: Partial<typeof shops.$inferInsert> = {};
     if (patch.freeForever !== undefined) set.freeForever = patch.freeForever;
     if (patch.freeUntil !== undefined) {

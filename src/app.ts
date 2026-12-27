@@ -8,6 +8,7 @@ import { requestId } from "hono/request-id";
 import { secureHeaders } from "hono/secure-headers";
 import { db } from "./db";
 import { env } from "./env";
+import { isLockConflict } from "./lib/db-errors";
 import { ApiError, errorBody } from "./lib/errors";
 import { errorIn, fieldsIn, langOf } from "./lib/i18n-errors";
 import { log } from "./lib/logger";
@@ -109,6 +110,14 @@ export function createApp() {
       return c.json(errorBody(err.code, errorIn(lang, err.message), fieldsIn(lang, err.fields)), err.status);
     if (err instanceof HTTPException)
       return c.json(errorBody("bad_request", errorIn(lang, err.message || "Bad request")), err.status);
+    // Two changes waited for each other and Postgres cancelled this one: nothing was saved.
+    if (isLockConflict(err)) {
+      log.error("lock conflict", { id: c.get("requestId"), method: c.req.method, path: logPath(c.req.path) });
+      return c.json(
+        errorBody("conflict", errorIn(lang, "Something changed at the same moment. Please try again.")),
+        409,
+      );
+    }
     log.error("unhandled error", {
       id: c.get("requestId"),
       method: c.req.method,

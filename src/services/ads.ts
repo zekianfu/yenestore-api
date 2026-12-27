@@ -875,7 +875,7 @@ export async function adDetail(id: number) {
  * The ads switch's lock, shared. Taken before any ad row is locked: turning ads on or off holds
  * it alone and then moves ad rows, so the other order could deadlock.
  */
-async function lockAdsView(tx: Tx) {
+export async function lockAdsView(tx: Tx) {
   await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtext('yenestore:switch:ads-view'))`);
 }
 

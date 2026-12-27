@@ -283,6 +283,7 @@ export const REASON_WORD: Record<string, string> = {
   buyer_asked: "Buyer asked the shop to cancel",
   buyer_cancelled: "Buyer cancelled",
   not_confirmed: "Shop didn't confirm in 24 hours",
+  shop_deleted: "Shop deleted by Yene Store",
   other: "Other",
 };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

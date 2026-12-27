@@ -77,7 +77,9 @@ import {
   requireMember,
   resolveShop,
   resolveVisibleShop,
+  shopById,
 } from "../services/shops";
+import { deleteShop, platformDeleteProduct } from "../services/shop-delete";
 import {
   clearSavedAddress,
   getUser,
@@ -161,7 +163,7 @@ import {
   type RecordFilter,
 } from "../services/admin-staff";
 import { PLATFORM_ROLES } from "../db/schema";
-import type { ShopId } from "../db/scope";
+import { trustedShopId, type ShopId } from "../db/scope";
 import {
   ALL_STAFF,
   dashboard,
@@ -235,6 +237,7 @@ import {
   getBilling,
   listPayments,
   listPlans,
+  markNotReceived,
   markRefunded,
   MONTH_CHOICES,
   paymentDetail,
@@ -1266,6 +1269,36 @@ v1.post("/admin/shops/:shopId/status", async (c) => {
   return c.json(await shopDetail(id, staff));
 });
 
+// Delete a shop for good, keeping its orders and payments (owner, 27 Dec). Super admin only.
+v1.post("/admin/shops/:shopId/delete", async (c) => {
+  const user = c.get("user");
+  const staff = await requirePlatform(user.id, ["super_admin"]);
+  const input = await body(c, z.object({ confirmName: z.string().max(120), note: z.string().max(600) }));
+  const id = adminShopId(c);
+  const done = await deleteShop(id, user.id, input.confirmName, input.note);
+  clearSiteCache();
+  return c.json({ ...done, shop: await shopDetail(id, staff) });
+});
+
+// A shop's products, for staff; the super admin may delete one.
+v1.get("/admin/shops/:shopId/products", async (c) => {
+  await requirePlatform(c.get("user").id, ALL_STAFF);
+  const q = z.object({ q: z.string().max(60).optional() }).safeParse(c.req.query());
+  if (!q.success) throw new ApiError(422, "validation_failed", "Bad search.");
+  const shop = await shopById(trustedShopId(adminShopId(c)));
+  return c.json({
+    products: shop.deletedAt ? [] : await manageProducts(shop, trustedShopId(shop.id), q.data),
+  });
+});
+v1.post("/admin/shops/:shopId/products/:publicId/delete", async (c) => {
+  const user = c.get("user");
+  await requirePlatform(user.id, ["super_admin"]);
+  const { note } = await body(c, noteBody);
+  await platformDeleteProduct(adminShopId(c), productParam(c), user.id, note);
+  clearSiteCache();
+  return c.json({ ok: true });
+});
+
 // ── Super admin: all orders, buyers, blocks (step 3d-2) ────────
 
 const orderFilter = z.enum(["all", "new", "active", "delivered", "cancelled"]);
@@ -1694,6 +1727,15 @@ v1.post("/admin/payments/:id/refunded", async (c) => {
   await requirePlatform(user.id, ["super_admin"]);
   const id = paymentIdParam(c);
   await markRefunded(id, user.id);
+  return c.json(await paymentDetail(id));
+});
+
+v1.post("/admin/payments/:id/not-received", async (c) => {
+  const user = c.get("user");
+  await requirePlatform(user.id, ["super_admin"]);
+  const id = paymentIdParam(c);
+  const { note } = await body(c, z.object({ note: z.string().max(600) }));
+  await markNotReceived(id, user.id, note);
   return c.json(await paymentDetail(id));
 });
 

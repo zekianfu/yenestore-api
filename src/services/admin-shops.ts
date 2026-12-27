@@ -69,7 +69,9 @@ export async function dashboard() {
       paused: num(sql`count(*) filter (where ${shops.status} = 'paused')`),
       closed: num(sql`count(*) filter (where ${shops.status} = 'closed')`),
     })
-    .from(shops);
+    .from(shops)
+    // Deleted shops (records only) aren't counted or listed.
+    .where(isNull(shops.deletedAt));
   const [r] = await db
     .select({
       new: num(sql`count(*) filter (where ${applications.status} = 'submitted')`),
@@ -112,6 +114,7 @@ export async function listShops(filter: ShopFilter, q: string) {
     .from(shops)
     .where(
       and(
+        isNull(shops.deletedAt),
         filter === "all" ? undefined : eq(shops.status, filter),
         words
           ? or(
@@ -215,7 +218,9 @@ export async function shopDetail(id: number, role: PlatformRole) {
     city: shop.city,
     area: shop.area,
     phone: showPhone(shop.phone),
-    link: shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, shop.code),
+    link: shop.deletedAt ? null : shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, shop.code),
+    // Deleted (27 Dec): kept for its orders and payments; nothing can be changed.
+    deletedAt: shop.deletedAt,
     createdAt: shop.createdAt,
     openedAt: shop.openedAt,
     // Support can't open requests, so it isn't offered the link.
@@ -230,11 +235,12 @@ export async function shopDetail(id: number, role: PlatformRole) {
     orders: o!,
     recentOrders: recent,
     history,
-    canChange: role === "super_admin",
+    canChange: role === "super_admin" && !shop.deletedAt,
+    canDelete: role === "super_admin" && !shop.deletedAt,
     billing: await adminShopBilling(shop),
     verifiedAt: shop.verifiedAt,
     verifyWarnedAt: shop.verifyWarnedAt,
-    canRemoveBadge: role === "super_admin" || role === "reviewer",
+    canRemoveBadge: (role === "super_admin" || role === "reviewer") && !shop.deletedAt,
   };
 }
 
@@ -292,6 +298,7 @@ export async function setShopStatus(id: number, actorId: number, action: StatusA
   await db.transaction(async (tx) => {
     const [shop] = await tx.select().from(shops).where(eq(shops.id, id)).for("update");
     if (!shop) throw new ApiError(404, "not_found", "Shop not found.");
+    if (shop.deletedAt) throw new ApiError(409, "conflict", "This shop was deleted.");
     let next = NEXT[action](shop);
     if (!next) throw new ApiError(409, "conflict", "The shop changed. Open it again.");
     if (action === "reopen") {

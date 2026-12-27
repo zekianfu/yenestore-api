@@ -311,6 +311,8 @@ export const shops = pgTable(
     verifyWarnedAt: ts(),
     /** When the monthly check last looked at this verified shop. */
     verifyCheckedAt: ts(),
+    // Deleted by Yene Store (27 Dec): wiped, renamed, its code freed. Orders and payments stay.
+    deletedAt: ts(),
     createdAt: createdAt(),
     updatedAt: createdAt(),
   },

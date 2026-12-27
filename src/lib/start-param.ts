@@ -42,7 +42,7 @@ export type Entry =
 
 export const SHOP_CODE_RE = /^[a-z][a-z0-9-]{2,29}$/;
 
-/** Codes no shop can take (plan section 3.1), plus anything starting with join or apply. */
+/** Codes no shop can take (plan section 3.1), plus anything starting with join, apply or deleted-. */
 const RESERVED = new Set([
   "apply",
   "manage",
@@ -72,7 +72,9 @@ export function isValidShopCode(code: string): boolean {
     !code.includes("--") &&
     !RESERVED.has(code) &&
     !code.startsWith("join") &&
-    !code.startsWith("apply")
+    !code.startsWith("apply") &&
+    // Shops Yene Store deleted are renamed deleted-<id> (27 Dec).
+    !code.startsWith("deleted-")
   );
 }
 

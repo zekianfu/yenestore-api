@@ -253,6 +253,13 @@
       "when": 1798365490545,
       "tag": "0035_search_listed",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798372061440,
+      "tag": "0036_shop_deleted_at",
+      "breakpoints": true
     }
   ]
 }

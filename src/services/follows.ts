@@ -187,7 +187,7 @@ export async function myFollowing(userId: number) {
         where sp.shop_id = s.id and sp.created_at > greatest(coalesce(f.seen_at, f.created_at), now() - interval '7 days')
         order by sp.id desc limit 1) as post
     from shop_follows f join shops s on s.id = f.shop_id
-    where f.user_id = ${userId} and s.status in ('open', 'paused', 'closed')
+    where f.user_id = ${userId} and s.status in ('open', 'paused', 'closed') and s.deleted_at is null
     order by f.id desc
     limit 200`);
   const now = new Date();

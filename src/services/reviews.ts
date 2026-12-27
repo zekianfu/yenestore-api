@@ -188,7 +188,12 @@ export async function createReview(
         "You can review an order once it's delivered or you say you got it, for 90 days.",
       );
     // Shop row first, the same order as everywhere that changes the totals.
-    await tx.select({ id: shops.id }).from(shops).where(eq(shops.id, order.shopId)).for("no key update");
+    const [shop] = await tx
+      .select({ deletedAt: shops.deletedAt })
+      .from(shops)
+      .where(eq(shops.id, order.shopId))
+      .for("no key update");
+    if (shop?.deletedAt) throw new ApiError(409, "conflict", "This shop was deleted.");
     const [row] = await tx
       .insert(reviews)
       .values({ shopId: order.shopId, orderId: order.id, buyerId, rating: input.rating, body })
@@ -421,12 +426,19 @@ export async function setReviewHidden(reviewId: number, staffId: number, hide: b
 export async function askForReview(shopId: ShopId, orderId: number) {
   if (!(await isOn("reviews"))) return;
   const [row] = await db
-    .select({ o: orders, code: shops.code, name: shops.name, forgotten: users.forgottenAt })
+    .select({
+      o: orders,
+      code: shops.code,
+      name: shops.name,
+      deleted: shops.deletedAt,
+      forgotten: users.forgottenAt,
+    })
     .from(orders)
     .innerJoin(shops, eq(shops.id, orders.shopId))
     .innerJoin(users, eq(users.id, orders.buyerId))
     .where(inShop(orders.shopId, shopId, eq(orders.id, orderId)));
-  if (!row) return;
+  // A shop Yene Store deleted isn't asked about.
+  if (!row || row.deleted) return;
   // The buyer deleted their account after this order: it isn't theirs any more.
   if (row.forgotten && row.o.createdAt <= row.forgotten) return;
   const [had] = await db.select({ id: reviews.id }).from(reviews).where(eq(reviews.orderId, orderId));

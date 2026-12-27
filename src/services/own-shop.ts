@@ -1,4 +1,4 @@
-import { and, eq, or } from "drizzle-orm";
+import { and, eq, or, sql } from "drizzle-orm";
 import type { Tx } from "../db";
 import { auditLog, shopMembers } from "../db/schema";
 import { ApiError } from "../lib/errors";
@@ -20,6 +20,11 @@ export async function onOrWasOnTeam(tx: Tx, shopId: number, staffId: number): Pr
         or(
           and(eq(auditLog.action, "team.join"), eq(auditLog.actorUserId, staffId)),
           and(eq(auditLog.action, "team.remove"), eq(auditLog.target, `user:${staffId}`)),
+          // A deleted shop's team is kept in the record of the delete.
+          and(
+            eq(auditLog.action, "platform.shop_delete"),
+            sql`${auditLog.data} @> ${JSON.stringify({ team: [{ userId: staffId }] })}::jsonb`,
+          ),
         ),
       ),
     )

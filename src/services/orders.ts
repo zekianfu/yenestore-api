@@ -476,7 +476,7 @@ export async function assertNotBlocked(tx: Tx | typeof db, shopId: ShopId, buyer
 
 // ── Changing an order's status ───────────────────────────────
 
-type Actor = { kind: "staff" | "buyer" | "system"; userId?: number };
+type Actor = { kind: "staff" | "buyer" | "system" | "platform"; userId?: number };
 
 /** The one next step staff can take from each status (plan section 8). */
 export function nextStatus(order: Pick<Order, "status" | "fulfilment">): OrderStatus | null {
@@ -504,8 +504,10 @@ export async function changeStatus(
   to: OrderStatus,
   actor: Actor,
   cancel?: { reason: string; note?: string },
+  // Inside the caller's transaction (Yene Store deleting a shop cancels its orders with it).
+  outer?: Tx,
 ) {
-  return db.transaction(async (tx) => {
+  return (outer ?? db).transaction(async (tx) => {
     const [order] = await tx
       .select()
       .from(orders)
@@ -516,12 +518,15 @@ export async function changeStatus(
     if (to === "cancelled") {
       // Buyers, and the 24-hour automatic cancel, may only cancel an order nobody has confirmed.
       // Checked here, under the row lock, so a confirm that lands first always wins.
-      const allowed = actor.kind === "staff" ? OPEN.includes(order.status) : order.status === "new";
+      const allowed =
+        actor.kind === "staff" || actor.kind === "platform"
+          ? OPEN.includes(order.status)
+          : order.status === "new";
       if (!allowed) {
         throw new ApiError(
           409,
           "invalid_transition",
-          actor.kind !== "staff"
+          actor.kind !== "staff" && actor.kind !== "platform"
             ? "This order is already confirmed. Please call the shop to change it."
             : "This order can't be cancelled any more.",
         );
@@ -594,14 +599,19 @@ export async function changeStatus(
     const si = shopInfo(shop);
     if (actor.kind !== "buyer") {
       const note =
-        to === "cancelled" && actor.kind === "system"
+        to === "cancelled" && actor.kind === "platform"
           ? both(
-              "The shop didn't confirm it in time. Nothing was charged.",
-              "ሱቁ በጊዜው አላረጋገጠም። ምንም ክፍያ አልተወሰደም።",
+              "The shop has left Yene Store, so this order was cancelled. Nothing was charged.",
+              "ሱቁ ከየኔ ስቶር ስለወጣ ይህ ትዕዛዝ ተሰርዟል። ምንም ክፍያ አልተወሰደም።",
             )
-          : to === "cancelled"
-            ? both("If you have questions, please contact the shop.", "ጥያቄ ካለዎት እባክዎ ሱቁን ያነጋግሩ።")
-            : undefined;
+          : to === "cancelled" && actor.kind === "system"
+            ? both(
+                "The shop didn't confirm it in time. Nothing was charged.",
+                "ሱቁ በጊዜው አላረጋገጠም። ምንም ክፍያ አልተወሰደም።",
+              )
+            : to === "cancelled"
+              ? both("If you have questions, please contact the shop.", "ጥያቄ ካለዎት እባክዎ ሱቁን ያነጋግሩ።")
+              : undefined;
       await queueMessage(tx, msg.buyerStatusChanged(order.buyerId, si, info, note));
     } else {
       for (const staffId of await alertRecipients(shopId, tx)) {
@@ -991,9 +1001,15 @@ export async function buyerOrder(shopId: ShopId, buyerId: number, publicId: stri
     review,
     canReview:
       canReview(order, review !== null) &&
+      !(await shopDeleted(order.shopId)) &&
       (await isOn("reviews")) &&
       !(await worksAt(order.shopId, order.buyerId)),
   };
+}
+
+async function shopDeleted(shopId: number) {
+  const [s] = await db.select({ at: shops.deletedAt }).from(shops).where(eq(shops.id, shopId));
+  return !!s?.at;
 }
 
 export async function buyerOrders(shopId: ShopId, buyerId: number) {

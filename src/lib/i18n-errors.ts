@@ -158,6 +158,18 @@ const AM: Record<string, string> = {
   "The share kit is ready once the shop is open.": "የማጋሪያ ጥቅሉ ሱቁ ሲከፈት ዝግጁ ይሆናል።",
   "The share kit was sent a few times already. Try later.": "የማጋሪያ ጥቅሉ ጥቂት ጊዜ ተልኳል። ቆይተው ይሞክሩ።",
   "The shop changed. Open it again.": "ሱቁ ተቀይሯል። እንደገና ይክፈቱት።",
+  "This shop was deleted.": "ይህ ሱቅ ተሰርዟል።",
+  "This shop was already deleted.": "ይህ ሱቅ አስቀድሞ ተሰርዟል።",
+  "Only receipts of a deleted shop or product can be closed as not received.":
+    "እንዳልደረሰ ሊዘጉ የሚችሉት የተሰረዘ ሱቅ ወይም ዕቃ ደረሰኞች ብቻ ናቸው።",
+  "Something changed at the same moment. Please try again.": "በዚያው ቅጽበት ሌላ ለውጥ ተደርጓል። እባክዎ እንደገና ይሞክሩ።",
+  "Something else changed this shop at the same moment. Try again.":
+    "በዚያው ቅጽበት ሌላ ለውጥ ሱቁ ላይ ተደርጓል። እንደገና ይሞክሩ።",
+  "Another staff member must delete a shop you work or worked for.":
+    "የሚሰሩበትን ወይም የሰሩበትን ሱቅ ሌላ ሠራተኛ መሰረዝ አለበት።",
+  "Another staff member must delete products of a shop you work or worked for.":
+    "የሚሰሩበትን ወይም የሰሩበትን ሱቅ ዕቃዎች ሌላ ሠራተኛ መሰረዝ አለበት።",
+  "Type the shop's name exactly to delete it.": "ሱቁን ለመሰረዝ የሱቁን ስም በትክክል ይጻፉ።",
   "The shop doesn't deliver to that area.": "ሱቁ ወደዚያ አካባቢ አያደርስም።",
   "The shop isn't open now.": "ሱቁ አሁን ክፍት አይደለም።",
   "The shop name needs at least 2 characters.": "የሱቁ ስም ቢያንስ 2 ፊደላት ያስፈልገዋል።",
