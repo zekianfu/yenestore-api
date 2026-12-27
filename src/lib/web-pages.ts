@@ -426,15 +426,17 @@ html[lang=am] .hx-giant{bottom:max(43%,430px)}
 html[lang=am] .words{letter-spacing:0;line-height:1.2;font-size:clamp(38px,5.6vw,88px)}
 .words span{white-space:normal}
 @media(max-width:600px){.words{font-size:clamp(34px,10vw,54px)}.words span{white-space:normal}}.words span:nth-child(3n+2){color:var(--blue)}.words span:nth-child(3n){color:var(--soft)}
-.front{width:min(300px,62vw);aspect-ratio:3/4;margin:28px auto 0;transform:rotate(-4deg)}
-@media(min-width:900px){.front{position:absolute;right:24px;top:50%;margin:0;transform:translateY(-50%) rotate(-4deg);width:min(280px,22vw)}.p2 .words{max-width:calc(100% - min(280px,22vw) - 40px)}}
+.p2-art{position:relative;margin:30px 0 44px}
+.p2-pic{display:block;width:100%;height:auto;border-radius:28px;background:#eef0f3}
+.front{position:absolute;right:14px;bottom:-34px;width:min(176px,44vw);aspect-ratio:3/4;transform:rotate(-4deg)}
+@media(min-width:900px){.p2-art{position:absolute;right:52px;top:50%;margin:0;transform:translateY(-50%);width:min(480px,36vw)}.front{right:-28px;bottom:-52px;width:min(180px,13vw)}.p2 .words{max-width:calc(100% - min(480px,36vw) - 84px);font-size:clamp(44px,5.4vw,84px)}}
 .p2-foot{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-top:30px;font-weight:600}
 .p3{padding:0;display:grid;grid-template-columns:1fr}
 @media(min-width:900px){.p3{grid-template-columns:1fr 1fr}}
 .half .in{padding:64px 28px;max-width:560px}
 .half.dark{background:var(--ink);color:#fff}.half.dark .in{margin-left:auto}
 .half.light .in{position:relative}
-@media(min-width:900px){.half{height:100%;display:flex;align-items:center}.half .in{padding:60px 56px}.half.dark .in{padding-right:120px}.half.light .in{padding-left:140px}}
+@media(min-width:900px){.half{height:100%;display:flex;align-items:center}.half .in{padding:60px 56px}.half.dark .in{padding-right:64px}.half.light .in{padding-left:140px}}
 .p3 h2{color:#fff;font-size:clamp(32px,4.4vw,52px);letter-spacing:-.035em;font-weight:800;margin:0 0 30px}
 .p3 ol{list-style:none;padding:0;margin:0;display:grid;gap:26px}
 .p3 li{display:grid;grid-template-columns:64px 1fr;gap:12px;font-size:18px;line-height:1.45;color:rgba(255,255,255,.86)}
@@ -442,8 +444,9 @@ html[lang=am] .words{letter-spacing:0;line-height:1.2;font-size:clamp(38px,5.6vw
 .vert{position:absolute;right:20px;top:60px;writing-mode:vertical-rl;font-weight:800;letter-spacing:.16em;font-size:14px;text-transform:uppercase}
 .say{font-size:clamp(30px,3.6vw,46px);font-weight:800;letter-spacing:-.03em;line-height:1.08;margin:0;max-width:9em}
 html[lang=am] .say{letter-spacing:0;line-height:1.25}
-.cross{display:none}
-@media(min-width:900px){.cross{display:block;position:absolute;left:50%;top:50%;width:min(230px,18vw);aspect-ratio:3/4;transform:translate(-50%,-50%) rotate(6deg);border:8px solid #fff}}
+.half.light{position:relative;overflow:hidden}
+.p3-hand{display:block;width:min(360px,86vw);height:auto;margin-top:-8px}
+@media(min-width:900px){.half.light{flex-direction:column;align-items:flex-start}.half.light .in{flex:none;padding:72px 56px 28px 64px;max-width:none;width:100%}.p3-hand{flex:1 1 0;min-height:240px;max-height:560px;margin:auto 0 0;width:auto;max-width:58%;object-fit:contain;object-position:left bottom;pointer-events:none}}
 .p3 .count{color:var(--grey)}
 .h2{font-size:clamp(32px,4.4vw,52px);line-height:1.06;letter-spacing:-.035em;font-weight:800;margin:0 0 26px}
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;max-width:720px;margin-bottom:34px}
@@ -515,10 +518,20 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:10px 22px;margin:0}dt{
 .faq h2{font-size:20px;margin:32px 0 6px}.faq p{color:var(--grey);max-width:44em}
 .note{background:var(--fog);border-radius:24px;padding:28px;margin-top:40px}
 .note .btn.plain{background:#fff}
-footer{border-top:.5px solid var(--line);margin-top:0}
-footer .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:12px 26px;padding-top:30px;padding-bottom:44px;font-size:15px;color:var(--grey)}
-footer a{color:var(--grey)}
-footer .fb{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:600;margin-right:auto}
+/* Footer: black, the motto big, and YENE STORE stretched across the bottom edge (owner, 27 Dec: "bold footer"). */
+footer.fx{background:#000;color:#fff;overflow:hidden;margin-top:0}
+.fx .wrap{padding-top:72px;padding-bottom:28px}
+.fx-top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:28px 40px;padding-bottom:44px;border-bottom:1px solid rgba(255,255,255,.18)}
+.fx-motto{margin:0;font-size:clamp(46px,8.4vw,124px);font-weight:900;line-height:.92;letter-spacing:-.05em;max-width:9.5em}
+.fx-motto.am{letter-spacing:0;line-height:1.12}
+.fx .btns{margin:0}
+.fx .btn.white{color:#000}
+.fx-links{display:flex;flex-wrap:wrap;gap:12px 30px;padding:26px 0 22px;font-size:16px;font-weight:600}
+.fx-links a{color:#fff}
+.fx-base{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 26px;font-size:14px;color:rgba(255,255,255,.62)}
+.fx .fb{display:flex;align-items:center;gap:10px;color:#fff;font-weight:700}
+.fx-word{display:block;width:100%;height:clamp(70px,19vw,290px);margin-top:18px;margin-bottom:-.6%}
+.fx-word text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;font-size:24px;font-weight:900;fill:var(--blue)}
 `;
 
 export interface Page {
@@ -588,13 +601,14 @@ ${head.join("\n")}
 <main${p.full ? "" : ' class="page"'}>
 ${p.body}
 </main>
-<footer><div class="wrap">
-<span class="fb">${markSvg(26)}<span>${e(siteName(hl))}<span class="muted" style="font-weight:400"> ${e(W.motto[hl])}</span></span></span>
-<a href="${e(pageUrl(ctx, "/about", hl))}">${e(W.aboutFaq[hl])}</a>
-<a href="${e(pageUrl(ctx, "/apply", hl))}">${e(W.openYourShop[hl])}</a>
-<a href="${e(telegramLink(ctx.bot, ""))}">${e(W.telegramBot[hl])}</a>
-<span>© Yene Store</span>
-</div></footer>
+<footer class="fx"><div class="wrap">
+<div class="fx-top"><p class="fx-motto disp${hl === "am" ? " am" : ""}">${e(W.motto[hl])}${hl === "am" ? "።" : "."}</p>
+<div class="btns">${button(telegramLink(ctx.bot, ""), W.openTelegram[hl])}${button(pageUrl(ctx, "/apply", hl), W.openYourShop[hl], "white")}</div></div>
+<nav class="fx-links"><a href="${e(pageUrl(ctx, "/about", hl))}">${e(W.aboutFaq[hl])}</a><a href="${e(pageUrl(ctx, "/apply", hl))}">${e(W.openYourShop[hl])}</a><a href="${e(telegramLink(ctx.bot, ""))}">${e(W.telegramBot[hl])}</a></nav>
+<div class="fx-base"><span class="fb">${markSvg(26, true)}<span>${e(siteName(hl))}</span></span><span>© Yene Store</span></div>
+</div>
+<svg class="fx-word" viewBox="0 0 100 19" preserveAspectRatio="none" aria-hidden="true" focusable="false"><text x="0" y="18.6" textLength="100" lengthAdjust="spacingAndGlyphs">YENE STORE</text></svg>
+</footer>
 </body>
 </html>`;
   return { status: p.status ?? 200, html, noindex: p.noindex };
@@ -697,6 +711,18 @@ const WEB_PICS = {
       am: "የየኔ ስቶር ቦርሳ፣ እሽግ እና ሱቅ የሚያሳይ ስልክ",
     },
   },
+  still: {
+    alt: {
+      en: "A phone, a habesha dress, sneakers, a parcel and car keys",
+      am: "ስልክ፣ የሀበሻ ልብስ፣ ስኒከር ጫማ፣ እሽግ እና የመኪና ቁልፍ",
+    },
+  },
+  hand: {
+    alt: {
+      en: "A hand holding a phone with a shop open in Yene Store",
+      am: "በየኔ ስቶር ሱቅ የተከፈተበትን ስልክ የያዘ እጅ",
+    },
+  },
 };
 
 const itemCard = (ctx: PageCtx, shopCode: string, i: ItemCardData, by?: string) =>
@@ -719,7 +745,7 @@ function picture(ctx: PageCtx, i: HomeItemData | undefined, cls: string, eager =
 export function homePage(ctx: PageCtx, d: HomeData, image: string): Page {
   const hl = ctx.hl;
   const tg = telegramLink(ctx.bot, "");
-  const [p1, p2, p3] = d.pictures;
+  const [p1, p2] = d.pictures;
   const N = 5;
   const kinds = d.kinds.length ? d.kinds : [];
   const body = `
@@ -743,7 +769,7 @@ ${kindsBand(kinds, hl)}
 <div class="words disp" aria-label="${e(kinds.map((k) => k[hl] || k.en).join(", "))}">${kinds
     .map((k) => `<span>${e(k[hl] || k.en)}</span>`)
     .join("")}</div>
-${picture(ctx, p2 ?? p1, "front")}
+<div class="p2-art"><img class="p2-pic" src="/_w/still-1200.webp" srcset="/_w/still-640.webp 640w, /_w/still-1200.webp 1200w" sizes="(min-width:900px) 480px, 92vw" width="1200" height="800" loading="lazy" alt="${e(WEB_PICS.still.alt[hl])}">${picture(ctx, p2 ?? p1, "front")}</div>
 <div class="p2-foot"><a class="btn primary" href="${e(tg)}">${e(W.openTelegram[hl])}</a></div>
 </div>${counter(2, N)}</section>
 <section class="panel p3"><div class="half dark"><div class="in">
@@ -754,7 +780,7 @@ ${picture(ctx, p2 ?? p1, "front")}
 <p class="say disp">${e(W.payOnDelivery[hl])}</p>
 <div class="btns">${button(tg, W.openTelegram[hl])}</div>
 <p class="get"><a href="${e(GET_TELEGRAM)}">${e(W.getApp[hl])}</a></p>
-</div></div>${picture(ctx, p3 ?? p1, "cross")}${counter(3, N)}</section>
+</div><img class="p3-hand" src="/_w/hand-900.webp" srcset="/_w/hand-500.webp 500w, /_w/hand-900.webp 900w" sizes="(min-width:900px) 380px, 86vw" width="900" height="1242" loading="lazy" alt="${e(WEB_PICS.hand.alt[hl])}"></div>${counter(3, N)}</section>
 <section class="panel p4"><div class="wrap">
 <h2 class="h2">${e(W.shopsOn[hl])}</h2>
 ${

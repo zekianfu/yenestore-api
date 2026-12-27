@@ -180,6 +180,7 @@ import {
   buyerDetail,
   listAllOrders,
   listBlocks,
+  isJoined,
   listBuyers,
   removeBlock,
   unblockBuyer,
@@ -1356,7 +1357,8 @@ v1.get("/admin/orders/:orderId", async (c) => {
 
 v1.get("/admin/buyers", async (c) => {
   const staff = await requirePlatform(c.get("user").id, ALL_STAFF);
-  return c.json(await listBuyers(c.req.query("q") ?? "", staff));
+  const joined = c.req.query("joined");
+  return c.json(await listBuyers(c.req.query("q") ?? "", staff, isJoined(joined) ? joined : undefined));
 });
 
 v1.get("/admin/buyers/:userId", async (c) => {

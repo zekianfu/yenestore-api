@@ -189,6 +189,8 @@ describe("web pages", () => {
       const { html } = await page(hl === "am" ? "/?hl=am" : "/");
       expect(html).toContain('class="hx-girl" src="/_w/girl-1000.webp"');
       expect(html).toContain('src="/_w/bag-1000.webp"');
+      expect(html).toContain('class="p2-pic" src="/_w/still-1200.webp"');
+      expect(html).toContain('class="p3-hand" src="/_w/hand-900.webp"');
       expect(html).toContain("<span>YENE</span> <span>STORE</span>");
       // The band rolls the same kinds the next section lists, in the page's language.
       const kinds = /class="words disp" aria-label="([^"]*)"/.exec(html)![1]!.split(", ");
@@ -210,7 +212,16 @@ describe("web pages", () => {
   });
 
   it("the home's own pictures are served, and nothing else is", async () => {
-    for (const name of ["girl-600", "girl-1000", "bag-600", "bag-1000"]) {
+    for (const name of [
+      "girl-600",
+      "girl-1000",
+      "bag-600",
+      "bag-1000",
+      "still-640",
+      "still-1200",
+      "hand-500",
+      "hand-900",
+    ]) {
       const r = await get(`/_w/${name}.webp`);
       expect(r.status).toBe(200);
       expect(r.headers.get("content-type")).toBe("image/webp");

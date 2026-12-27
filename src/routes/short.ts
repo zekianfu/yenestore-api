@@ -219,7 +219,16 @@ function text(c: Context, body: string, type: string, maxAge = SITEMAP_MAX_AGE) 
  * The home page's own pictures (web-assets/, copied into the image by the Dockerfile). Only these
  * names are ever read, so the address can't reach any other file. Read once, then kept in memory.
  */
-const WEB_ASSETS = new Set(["girl-600.webp", "girl-1000.webp", "bag-600.webp", "bag-1000.webp"]);
+const WEB_ASSETS = new Set([
+  "girl-600.webp",
+  "girl-1000.webp",
+  "bag-600.webp",
+  "bag-1000.webp",
+  "still-640.webp",
+  "still-1200.webp",
+  "hand-500.webp",
+  "hand-900.webp",
+]);
 const WEB_ASSET_MAX_AGE = 7 * 86_400;
 const assetKept = new Map<string, Promise<Buffer | null>>();
 function webAsset(name: string): Promise<Buffer | null> {

@@ -171,9 +171,20 @@ async function blockedNow(userId: number, phone: string | null, conn: Conn = db)
 
 // ── Buyers ───────────────────────────────────────────────────
 
-/** People who ordered at least once, last order first. */
-/** Lists always show numbers in part; the full number is on the buyer page (not for support). */
-export async function listBuyers(q: string, role: PlatformRole) {
+/** The start of today and of this month in Addis Ababa, as the dashboard counts them (admin-shops.ts). */
+const JOINED_SINCE = {
+  today: sql`(date_trunc('day', now() at time zone 'Africa/Addis_Ababa') at time zone 'Africa/Addis_Ababa')`,
+  month: sql`(date_trunc('month', now() at time zone 'Africa/Addis_Ababa') at time zone 'Africa/Addis_Ababa')`,
+} as const;
+export type Joined = keyof typeof JOINED_SINCE;
+export const isJoined = (v: unknown): v is Joined => v === "today" || v === "month";
+
+/**
+ * People who ordered at least once, last order first. With `joined`, everyone who joined today or
+ * this month instead (the dashboard's "New people"), newest first, ordered or not.
+ * Lists always show numbers in part; the full number is on the buyer page (not for support).
+ */
+export async function listBuyers(q: string, role: PlatformRole, joined?: Joined) {
   const words = q.trim().slice(0, 60);
   const phone = normalizeEtPhone(words);
   const search = !words
@@ -205,14 +216,19 @@ export async function listBuyers(q: string, role: PlatformRole) {
       shops: num(
         sql`(select count(distinct ${orders.shopId}) from ${orders} where ${orders.buyerId} = ${users.id})`,
       ),
-      lastOrderAt: sql<Date>`${users.lastOrderAt}`.mapWith((v) => new Date(v)),
+      lastOrderAt: sql<Date | null>`${users.lastOrderAt}`.mapWith((v) => (v === null ? null : new Date(v))),
+      joinedAt: users.createdAt,
       // Table names written out: a bare select-list sql`` leaves columns unqualified when the query
       // has no join, and "phone = phone" then matched every buyer once any phone was blocked.
       blocked: sql<boolean>`exists (select 1 from "buyer_blocks" b where b.shop_id is null and (b.user_id = "users"."id" or ("users"."phone" is not null and b.phone = "users"."phone")))`,
     })
     .from(users)
-    .where(and(isNotNull(users.lastOrderAt), search))
-    .orderBy(desc(users.lastOrderAt), desc(users.id))
+    .where(
+      and(joined ? sql`${users.createdAt} >= ${JOINED_SINCE[joined]}` : isNotNull(users.lastOrderAt), search),
+    )
+    .orderBy(
+      ...(joined ? [desc(users.createdAt), desc(users.id)] : [desc(users.lastOrderAt), desc(users.id)]),
+    )
     .limit(PAGE);
   return { buyers: rows.map((b) => personFor(role)({ ...b, phone: b.phone ? maskPhone(b.phone) : null })) };
 }

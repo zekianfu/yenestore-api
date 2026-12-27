@@ -276,6 +276,28 @@ describe("buyers and blocks", () => {
     expect(list.buyers.map((b: { id: number }) => b.id)).not.toContain(admin.id);
   });
 
+  it("lists everyone who joined today or this month, newest first, ordered or not", async () => {
+    // One person joined last year: never in either list.
+    await db
+      .update(users)
+      .set({ createdAt: new Date("2025-01-15T12:00:00Z") })
+      .where(eq(users.id, other.id));
+    await order(A, buyer);
+    const today = (await json(call("/v1/admin/buyers?joined=today", admin))).buyers;
+    const ids = today.map((b: { id: number }) => b.id);
+    expect(ids).toContain(admin.id); // joined today, never ordered
+    expect(ids).toContain(buyer.id);
+    expect(ids).not.toContain(other.id);
+    const times = today.map((b: { joinedAt: string }) => Date.parse(b.joinedAt));
+    expect([...times].sort((x, y) => y - x)).toEqual(times);
+    expect(today.find((b: { id: number }) => b.id === admin.id).lastOrderAt).toBeNull();
+    const month = (await json(call("/v1/admin/buyers?joined=month", admin))).buyers;
+    expect(month.map((b: { id: number }) => b.id)).not.toContain(other.id);
+    // Anything else is the normal buyers list.
+    const plain = (await json(call("/v1/admin/buyers?joined=year", admin))).buyers;
+    expect(plain.map((b: { id: number }) => b.id)).toEqual([buyer.id]);
+  });
+
   it("blocks the account and every number it used, on all shops, and unblocks", async () => {
     const o = await order(A, buyer);
     // An older order with another number the buyer used before.
