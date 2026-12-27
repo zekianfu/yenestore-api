@@ -256,6 +256,11 @@ const AM: Record<string, string> = {
   "Write what was done.": "የተደረገውን ይጻፉ።",
   "Write why it is hidden.": "ለምን እንደተደበቀ ይጻፉ።",
   "Yene Store already hid this item.": "የኔ ስቶር ይህን ዕቃ አስቀድሞ ደብቆታል።",
+  "The shop already deleted this item.": "ሱቁ ይህን ዕቃ አስቀድሞ ሰርዞታል።",
+  "This shop has added and deleted too many products to add more. Ask Yene Store for help.":
+    "ይህ ሱቅ ብዙ ምርቶችን ጨምሮ ስለሰረዘ ተጨማሪ መጨመር አይችልም። ለእርዳታ የኔ ስቶርን ይጠይቁ።",
+  "This item has an ad that is waiting, booked or running. You can delete it once the ad ends.":
+    "ይህ ዕቃ በመጠበቅ ላይ ያለ፣ የተያዘ ወይም እየታየ ያለ ማስታወቂያ አለው። ማስታወቂያው ሲያበቃ መሰረዝ ይችላሉ።",
   "Yene Store didn't hide this item.": "የኔ ስቶር ይህን ዕቃ አልደበቀውም።",
   "Yene Store hid this item after a report, so it can't be shown. To ask about it, write to Yene Store.":
     "የኔ ስቶር ከሪፖርት በኋላ ይህን ዕቃ ደብቆታል፤ ስለዚህ ማሳየት አይቻልም። ለመጠየቅ ለየኔ ስቶር ይጻፉ።",
@@ -513,8 +518,8 @@ const AM_PATTERNS: Array<[RegExp, string]> = [
     "የ$1 ዕቅድዎ በቡድኑ ውስጥ $2 ሰዎችን ይፈቅዳል። ተጨማሪ ለመጨመር ትልቅ ዕቅድ ይምረጡ።",
   ],
   [
-    /^Your (.+) plan shows up to (\d+) products\. Hide one, or choose a bigger plan\.$/,
-    "የ$1 ዕቅድዎ እስከ $2 ምርቶች ያሳያል። አንዱን ይደብቁ፣ ወይም ትልቅ ዕቅድ ይምረጡ።",
+    /^Your (.+) plan shows up to (\d+) products, and products deleted this month still count\. Hide one, or choose a bigger plan\.$/,
+    "የ$1 ዕቅድዎ እስከ $2 ምርቶች ያሳያል፤ በዚህ ወር የተሰረዙ ምርቶችም ይቆጠራሉ። አንዱን ይደብቁ፣ ወይም ትልቅ ዕቅድ ይምረጡ።",
   ],
   [
     /^(Block|Invite|Item|Job|Message|Order|Report|Request|Shop|Product|Buyer|Payment|Plan|Review|Photo|Account) not found\.$/,

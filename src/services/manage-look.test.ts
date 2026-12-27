@@ -5,6 +5,7 @@ import { db } from "../db";
 import { auditLog, shopMembers, shops } from "../db/schema";
 import { READY_COLOURS, readableWithWhite, whiteContrast } from "../lib/colour";
 import { bearer, makeShop, makeUser, resetDb, type TestShop } from "../test/fixtures";
+import { deleteProduct } from "./manage-catalogue";
 import type { User } from "./users";
 
 // Storage is not running in tests: pretend these keys were uploaded, and record deletions.
@@ -166,6 +167,10 @@ describe("shop type", () => {
 
     expect((await getLook(B.shopId)).typeLocked).toBe(false);
     await updateLook(B.shopId, otherOwner!.id, await draft(B.shopId, { type: "general" }));
+
+    // Products the shop deleted don't lock it: they can never be shown again.
+    for (const id of A.productPublicIds) await deleteProduct(A.shopId, owner!.id, id);
+    expect((await getLook(A.shopId)).typeLocked).toBe(false);
     expect((await getLook(B.shopId)).type).toBe("general");
   });
 

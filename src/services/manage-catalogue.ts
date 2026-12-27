@@ -1,6 +1,29 @@
-import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, ne, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  ilike,
+  inArray,
+  isNull,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { db, type Tx } from "../db";
-import { auditLog, categories, productPhotos, products, shops, variantStock, variants } from "../db/schema";
+import {
+  ads,
+  auditLog,
+  categories,
+  productPhotos,
+  products,
+  shops,
+  variantStock,
+  variants,
+} from "../db/schema";
 import { inShop, type ShopId } from "../db/scope";
 import { isUniqueViolation } from "../lib/db-errors";
 import { ApiError } from "../lib/errors";
@@ -193,6 +216,8 @@ async function insertVariant(
 
 /** The most products one shop can hold, hidden ones and drafts included. */
 export const MAX_PRODUCTS_PER_SHOP = 5000;
+/** Every product row a shop ever made, deleted ones included: stops endless delete-and-add. */
+export const MAX_PRODUCT_ROWS_PER_SHOP = 20_000;
 
 export async function createProduct(shop: Shop, shopId: ShopId, actorId: number, raw: ProductInput) {
   await requireOn("products");
@@ -214,13 +239,26 @@ export async function createProduct(shop: Shop, shopId: ShopId, actorId: number,
         if (now?.type !== shop.type)
           throw new ApiError(409, "conflict", "Your shop type just changed. Reload and try again.");
         if (input.status === "active") await checkProductLimit(tx, shopId);
-        // A ceiling for every shop, whatever its plan: shown, hidden and drafts together.
-        const [all] = await tx.select({ n: count() }).from(products).where(eq(products.shopId, shopId));
-        if ((all?.n ?? 0) >= MAX_PRODUCTS_PER_SHOP)
+        // A ceiling for every shop, whatever its plan: shown, hidden and drafts together. Deleted
+        // products don't count, but every row ever made has a far higher cap of its own.
+        const [all] = await tx
+          .select({
+            kept: count(sql`case when ${products.deletedAt} is null then 1 end`),
+            ever: count(),
+          })
+          .from(products)
+          .where(eq(products.shopId, shopId));
+        if ((all?.kept ?? 0) >= MAX_PRODUCTS_PER_SHOP)
           throw new ApiError(
             409,
             "conflict",
             `A shop can have up to ${MAX_PRODUCTS_PER_SHOP.toLocaleString("en-US")} products. Ask Yene Store if you need more.`,
+          );
+        if ((all?.ever ?? 0) >= MAX_PRODUCT_ROWS_PER_SHOP)
+          throw new ApiError(
+            409,
+            "conflict",
+            "This shop has added and deleted too many products to add more. Ask Yene Store for help.",
           );
         const branchId = await defaultBranchId(shopId, tx);
         const [p] = await tx
@@ -257,6 +295,7 @@ export async function createProduct(shop: Shop, shopId: ShopId, actorId: number,
 /**
  * Paywall: the plan limits how many products buyers can see. Drafts and hidden products don't
  * count, so an owner over the limit (say after a smaller plan) can hide old ones to show new ones.
+ * A product deleted while shown still counts until the 1st of the next month (limitHeldUntil).
  * Counted one product at a time per shop.
  */
 async function checkProductLimit(tx: Tx, shopId: ShopId, exceptId?: number) {
@@ -269,7 +308,7 @@ async function checkProductLimit(tx: Tx, shopId: ShopId, exceptId?: number) {
     .where(
       and(
         eq(products.shopId, shopId),
-        eq(products.status, "active"),
+        or(eq(products.status, "active"), sql`${products.limitHeldUntil} > now()`),
         exceptId === undefined ? undefined : ne(products.id, exceptId),
       ),
     );
@@ -277,7 +316,7 @@ async function checkProductLimit(tx: Tx, shopId: ShopId, exceptId?: number) {
     throw new ApiError(
       422,
       "plan_limit",
-      `Your ${limits.name} plan shows up to ${limits.maxProducts} products. Hide one, or choose a bigger plan.`,
+      `Your ${limits.name} plan shows up to ${limits.maxProducts} products, and products deleted this month still count. Hide one, or choose a bigger plan.`,
     );
 }
 
@@ -294,7 +333,7 @@ export async function updateProduct(
   const [current] = await db
     .select({ id: products.id, facts: products.facts })
     .from(products)
-    .where(inShop(products.shopId, shopId, eq(products.publicId, publicId)));
+    .where(inShop(products.shopId, shopId, eq(products.publicId, publicId), isNull(products.deletedAt)));
   if (!current) throw new ApiError(404, "not_found", "Product not found.");
   // Fields the super admin hid keep what was typed before, so showing them again brings it back.
   input.facts = cleanFacts(kind, raw.facts, current.facts);
@@ -316,7 +355,8 @@ export async function updateProduct(
           staffHidden: products.platformHiddenAt,
         })
         .from(products)
-        .where(inShop(products.shopId, shopId, eq(products.id, current.id)))
+        // Not if it was deleted while this edit was on its way.
+        .where(inShop(products.shopId, shopId, eq(products.id, current.id), isNull(products.deletedAt)))
         .for("update");
       if (!p) throw new ApiError(404, "not_found", "Product not found.");
       if (p.version !== input.version) {
@@ -425,6 +465,63 @@ export async function updateProduct(
   // only a hand-made request by this shop's own editors could use it: the app never sends old keys).
   await deleteObjects(await stillUnused(shopId, removedPhotos));
   return { publicId };
+}
+
+/**
+ * Deleting a product (owner, 27 Dec): buyers and the shop no longer see it, and it can't be
+ * brought back. It stays in the database (hidden, with deletedAt) only so past orders, receipts
+ * and reviews still show its name, price and photo. One shown to buyers when deleted keeps its
+ * place in the plan's limit until the 1st of the next month, Addis Ababa time.
+ */
+/** 00:00 on the 1st of the month after `at`, Addis Ababa time, as a moment. */
+export const addisNextMonthStart = (at: SQL = sql`now()`) =>
+  sql`(date_trunc('month', ${at} at time zone 'Africa/Addis_Ababa') + interval '1 month') at time zone 'Africa/Addis_Ababa'`;
+
+export async function deleteProduct(shopId: ShopId, actorId: number, publicId: string) {
+  await db.transaction(async (tx) => {
+    const [p] = await tx
+      .select({ id: products.id, status: products.status })
+      .from(products)
+      .where(inShop(products.shopId, shopId, eq(products.publicId, publicId), isNull(products.deletedAt)))
+      .for("update");
+    if (!p) throw new ApiError(404, "not_found", "Product not found.");
+    // Paid ad time can't be given back once the item is gone: wait until its ads end. An approved
+    // ad counts until the end sweep has closed it (endToldAt), because while ads are switched off
+    // an ad whose end has passed is still owed time.
+    const [ad] = await tx
+      .select({ id: ads.id })
+      .from(ads)
+      .where(
+        and(
+          eq(ads.shopId, shopId),
+          eq(ads.productId, p.id),
+          or(eq(ads.status, "waiting"), and(eq(ads.status, "approved"), isNull(ads.endToldAt))),
+        ),
+      )
+      .limit(1);
+    if (ad)
+      throw new ApiError(
+        409,
+        "conflict",
+        "This item has an ad that is waiting, booked or running. You can delete it once the ad ends.",
+      );
+    await tx
+      .update(products)
+      .set({
+        status: "hidden",
+        deletedAt: sql`now()`,
+        limitHeldUntil: p.status === "active" ? addisNextMonthStart() : null,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(products.id, p.id));
+    await tx.insert(auditLog).values({
+      shopId,
+      actorUserId: actorId,
+      action: "product.delete",
+      target: publicId,
+      data: { wasShown: p.status === "active" },
+    });
+  });
 }
 
 /** Of these photo keys, the ones no product of the shop uses any more. */
@@ -543,6 +640,7 @@ export async function manageProducts(
       inShop(
         products.shopId,
         shopId,
+        isNull(products.deletedAt),
         query.status ? eq(products.status, query.status) : undefined,
         words ? ilike(products.searchText, `%${words.replace(/[\\%_]/g, (c) => `\\${c}`)}%`) : undefined,
       ),
@@ -565,7 +663,7 @@ export async function manageProduct(shopId: ShopId, publicId: string) {
   const [p] = await db
     .select({ ...getTableColumns(products), version: versionOf })
     .from(products)
-    .where(inShop(products.shopId, shopId, eq(products.publicId, publicId)));
+    .where(inShop(products.shopId, shopId, eq(products.publicId, publicId), isNull(products.deletedAt)));
   if (!p) throw new ApiError(404, "not_found", "Product not found.");
   const [photos, rows] = await Promise.all([
     db

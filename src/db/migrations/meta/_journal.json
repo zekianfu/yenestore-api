@@ -239,6 +239,13 @@
       "when": 1798295091602,
       "tag": "0033_request_buyer",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798348225999,
+      "tag": "0034_product_delete",
+      "breakpoints": true
     }
   ]
 }

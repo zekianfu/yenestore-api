@@ -24,8 +24,10 @@ import {
   setBilling,
   type BillingSettings,
 } from "./billing";
-import { createProduct, manageProduct, updateProduct } from "./manage-catalogue";
+import { createProduct, deleteProduct, manageProduct, updateProduct } from "./manage-catalogue";
 import { removeMember } from "./manage-team";
+import { ApiError } from "../lib/errors";
+import { errorIn } from "../lib/i18n-errors";
 import type { User } from "./users";
 
 // Storage is not running in tests: pretend uploaded keys exist.
@@ -854,5 +856,85 @@ describe("review fixes", () => {
       .set({ status: "hidden" })
       .where(and(eq(products.shopId, s.shopId), eq(products.name, "iPhone 13")));
     await expect(show()).resolves.toBeTruthy();
+  });
+});
+
+describe("deleting products and the plan's limit", () => {
+  beforeEach(switchOn);
+  const galaxy = (status: "active" | "draft" | "hidden" = "active") => ({
+    name: "Galaxy A15",
+    categoryId: null,
+    description: null,
+    facts: { brand: "Samsung" },
+    optionNames: ["Storage"],
+    variants: [{ options: ["128 GB"], priceSantim: 1_850_000, onHand: 2 }],
+    photos: [] as string[],
+    status,
+  });
+  const atLimitOfOne = async () => {
+    await db.update(plans).set({ maxProducts: 1 }).where(eq(plans.id, basic));
+    await db.update(shops).set({ planId: basic }).where(eq(shops.id, s.shopId));
+    const [shop] = await db.select().from(shops).where(eq(shops.id, s.shopId));
+    return shop!;
+  };
+
+  it("deleting a shown product doesn't free its place this month; hiding still does", async () => {
+    const shop = await atLimitOfOne();
+    await deleteProduct(s.shopId, owner.id, s.productPublicIds[0]!);
+    // The deleted iPhone still takes the one place: a new shown product is refused...
+    await expect(createProduct(shop, s.shopId, owner.id, galaxy())).rejects.toMatchObject({
+      code: "plan_limit",
+    });
+    // ...and so is showing a draft, but a draft can still be made.
+    const { publicId } = await createProduct(shop, s.shopId, owner.id, galaxy("draft"));
+    const p = await manageProduct(s.shopId, publicId);
+    await expect(
+      updateProduct(shop, s.shopId, owner.id, publicId, {
+        name: p.name,
+        categoryId: p.categoryId,
+        description: p.description,
+        facts: p.facts,
+        optionNames: p.optionNames,
+        status: "active",
+        version: p.version,
+        photos: [],
+        variants: p.variants.map((v) => ({
+          id: v.id,
+          options: v.options,
+          priceSantim: v.priceSantim,
+          onHand: v.onHand,
+          onHandSeen: v.onHand,
+        })),
+      }),
+    ).rejects.toMatchObject({ code: "plan_limit" });
+    // On the 1st of next month the place comes back.
+    await db
+      .update(products)
+      .set({ limitHeldUntil: new Date(Date.now() - 1000) })
+      .where(eq(products.publicId, s.productPublicIds[0]!));
+    await expect(createProduct(shop, s.shopId, owner.id, galaxy())).resolves.toBeTruthy();
+  });
+
+  it("deleting a hidden or draft product holds no place", async () => {
+    const shop = await atLimitOfOne();
+    await db.update(products).set({ status: "hidden" }).where(eq(products.shopId, s.shopId));
+    await deleteProduct(s.shopId, owner.id, s.productPublicIds[0]!);
+    const draft = await createProduct(shop, s.shopId, owner.id, galaxy("draft"));
+    await deleteProduct(s.shopId, owner.id, draft.publicId);
+    await expect(createProduct(shop, s.shopId, owner.id, galaxy())).resolves.toBeTruthy();
+  });
+
+  it("the limit message says deleted products still count, in English and Amharic", async () => {
+    const shop = await atLimitOfOne();
+    await deleteProduct(s.shopId, owner.id, s.productPublicIds[0]!);
+    const e = await createProduct(shop, s.shopId, owner.id, galaxy()).catch((x: unknown) => x as ApiError);
+    expect(e).toMatchObject({
+      code: "plan_limit",
+      message: expect.stringContaining("deleted this month still count"),
+    });
+    // The exact sentence the server throws has its Amharic line.
+    expect(errorIn("am", (e as ApiError).message)).toBe(
+      "የBasic ዕቅድዎ እስከ 1 ምርቶች ያሳያል፤ በዚህ ወር የተሰረዙ ምርቶችም ይቆጠራሉ። አንዱን ይደብቁ፣ ወይም ትልቅ ዕቅድ ይምረጡ።",
+    );
   });
 });

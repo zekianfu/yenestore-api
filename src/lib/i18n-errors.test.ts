@@ -31,6 +31,15 @@ describe("error messages in Amharic", () => {
     expect(missing).toEqual([]);
   });
 
+  it("the plan limit message, deleted products included, is in Amharic", () => {
+    expect(
+      errorIn(
+        "am",
+        "Your Basic plan shows up to 50 products, and products deleted this month still count. Hide one, or choose a bigger plan.",
+      ),
+    ).toBe("የBasic ዕቅድዎ እስከ 50 ምርቶች ያሳያል፤ በዚህ ወር የተሰረዙ ምርቶችም ይቆጠራሉ። አንዱን ይደብቁ፣ ወይም ትልቅ ዕቅድ ይምረጡ።");
+  });
+
   it("ad messages keep the search word and put the date in Amharic", () => {
     const jan4 = new Intl.DateTimeFormat("am-ET", {
       day: "numeric",

@@ -1,8 +1,8 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
 import { db } from "../db";
-import { auditLog, platformStaff, productPhotos, products, shopMembers, variants } from "../db/schema";
+import { ads, auditLog, platformStaff, productPhotos, products, shopMembers, variants } from "../db/schema";
 import { parseStartParam } from "../lib/start-param";
 import { bearer, makeShop, makeUser, resetDb, stockOf, type TestShop } from "../test/fixtures";
 import type { User } from "./users";
@@ -20,7 +20,7 @@ vi.mock("./storage", async (importActual) => {
   };
 });
 
-const { createProduct, updateProduct, manageProduct, runningLow, createCategory } =
+const { createProduct, updateProduct, manageProduct, runningLow, createCategory, addisNextMonthStart } =
   await import("./manage-catalogue");
 const { listProducts, getProduct } = await import("./catalogue");
 const { placeOrder, buyerOrder, changeStatus } = await import("./orders");
@@ -672,5 +672,180 @@ describe("who may do what (through the API)", () => {
     await expect(createCategory(A.shopId, owner!.id, "phones 2")).rejects.toMatchObject({ status: 422 });
     // The same name in another shop is fine.
     await expect(createCategory(B.shopId, otherOwner!.id, "Phones 2")).resolves.toBeTruthy();
+  });
+});
+
+describe("deleting a product", () => {
+  const del = (u: User, publicId: string, code = "bole-mobile") =>
+    call(`/v1/manage/${code}/products/${publicId}`, { method: "DELETE", headers: bearer(u) });
+
+  it("gone for buyers and the shop, kept for past orders, and can't be deleted or saved again", async () => {
+    uploaded.add(key(A.shopId, 7));
+    const { publicId } = await createProduct(
+      A.shop,
+      A.shopId,
+      owner!.id,
+      phone({ photos: [key(A.shopId, 7)] }),
+    );
+    const mine = await manageProduct(A.shopId, publicId);
+    const o = await placeOrder(A.shop, A.shopId, buyer!, {
+      items: [{ variantId: mine.variants[0]!.id, qty: 1, priceSantim: 7_000_000 }],
+      fulfilment: "pickup",
+    });
+
+    expect((await del(owner!, publicId)).status).toBe(200);
+
+    // Buyers: not in the shop, no product page.
+    expect((await listProducts(A.shopId)).items.map((i) => i.publicId)).not.toContain(publicId);
+    await expect(getProduct(A.shopId, publicId)).rejects.toMatchObject({ status: 404 });
+    // The shop: not in its list (nor under "hidden"), and the editor can't open or save it.
+    for (const q of ["", "?status=hidden"]) {
+      const list = (await (
+        await call(`/v1/manage/bole-mobile/products${q}`, { headers: bearer(owner!) })
+      ).json()) as { products: { publicId: string }[] };
+      expect(list.products.map((p) => p.publicId)).not.toContain(publicId);
+    }
+    await expect(manageProduct(A.shopId, publicId)).rejects.toMatchObject({ status: 404 });
+    await expect(
+      updateProduct(A.shop, A.shopId, owner!.id, publicId, { ...editable(mine), status: "active" }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect((await del(owner!, publicId)).status).toBe(404);
+
+    // The past order still shows what was bought, at the price paid, with its photo.
+    const page = await buyerOrder(A.shopId, buyer!.id, o.publicId);
+    expect(page.items.map((i) => [i.productName, i.unitPriceSantim, i.photo])).toEqual([
+      ["iPhone 14", 7_000_000, `https://media.test/${key(A.shopId, 7)}`],
+    ]);
+    // The photo file is kept for that order.
+    expect(deleted).toEqual([]);
+
+    const [row] = await db.select().from(products).where(eq(products.publicId, publicId));
+    expect(row!.status).toBe("hidden");
+    expect(row!.deletedAt).not.toBeNull();
+    const audit = await db.select().from(auditLog).where(eq(auditLog.action, "product.delete"));
+    expect(audit).toMatchObject([{ shopId: A.shopId, actorUserId: owner!.id, target: publicId }]);
+  });
+
+  it("owners and managers may delete; staff and other shops may not", async () => {
+    const [staff, manager] = await Promise.all([makeUser(), makeUser()]);
+    await db.insert(shopMembers).values([
+      { shopId: A.shopId, userId: staff.id, role: "staff" },
+      { shopId: A.shopId, userId: manager.id, role: "manager" },
+    ]);
+    const id = A.productPublicIds[0]!;
+    expect((await del(staff, id)).status).toBe(403);
+    expect((await del(otherOwner!, id)).status).toBe(403);
+    // Another shop's product through your own shop: not found, and it stays.
+    expect((await del(owner!, B.productPublicIds[0]!)).status).toBe(404);
+    expect((await listProducts(B.shopId)).items).toHaveLength(1);
+    expect((await listProducts(A.shopId)).items).toHaveLength(1);
+    expect((await del(manager, id)).status).toBe(200);
+    expect((await listProducts(A.shopId)).items).toHaveLength(0);
+  });
+
+  it("a product deleted while shown keeps its place until the 1st of next month, Addis Ababa time", async () => {
+    const { publicId } = await createProduct(A.shop, A.shopId, owner!.id, phone());
+    const draft = await createProduct(A.shop, A.shopId, owner!.id, phone({ status: "draft" }));
+    await del(owner!, publicId);
+    await del(owner!, draft.publicId);
+    const rows = await db
+      .select({ publicId: products.publicId, held: products.limitHeldUntil })
+      .from(products)
+      .where(eq(products.shopId, A.shopId));
+    const held = (id: string) => rows.find((r) => r.publicId === id)!.held;
+    // 00:00 on the 1st of next month in Addis Ababa (UTC+3) is 21:00 UTC the day before.
+    const now = new Date(Date.now() + 3 * 3600_000);
+    const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - 3 * 3600_000);
+    expect(held(publicId)!.toISOString()).toBe(next.toISOString());
+    // A draft never took a place, so it holds none.
+    expect(held(draft.publicId)).toBeNull();
+  });
+
+  it("the month ends at midnight Addis Ababa time, not UTC", async () => {
+    const at = async (iso: string) => {
+      const [r] = await db.execute<{ t: Date }>(
+        sql`select ${addisNextMonthStart(sql`${iso}::timestamptz`)} as t`,
+      );
+      return new Date(r!.t).toISOString();
+    };
+    // 31 Dec 23:59 in Addis Ababa (20:59 UTC) is still December: held until 1 Jan.
+    expect(await at("2026-12-31T20:59:00Z")).toBe("2026-12-31T21:00:00.000Z");
+    // 1 Jan 00:30 in Addis Ababa (31 Dec 21:30 UTC) is January: held until 1 Feb.
+    expect(await at("2026-12-31T21:30:00Z")).toBe("2027-01-31T21:00:00.000Z");
+    expect(await at("2027-02-14T09:00:00Z")).toBe("2027-02-28T21:00:00.000Z");
+  });
+
+  it("an item with an ad waiting, booked or running can't be deleted until the ad ends", async () => {
+    const { publicId } = await createProduct(A.shop, A.shopId, owner!.id, phone());
+    const [p] = await db.select({ id: products.id }).from(products).where(eq(products.publicId, publicId));
+    const [ad] = await db
+      .insert(ads)
+      .values({
+        place: "listing",
+        shopId: A.shopId,
+        productId: p!.id,
+        minutes: 60,
+        status: "approved",
+        startsAt: new Date(Date.now() - 60_000),
+        endsAt: new Date(Date.now() + 3_600_000),
+        createdBy: owner!.id,
+      })
+      .returning();
+    const res = await del(owner!, publicId);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { message: string } }).error.message).toContain(
+      "once the ad ends",
+    );
+    await db.update(ads).set({ status: "waiting", startsAt: null, endsAt: null }).where(eq(ads.id, ad!.id));
+    expect((await del(owner!, publicId)).status).toBe(409);
+    // Booked for later: still blocks.
+    const at = (ms: number) => new Date(Date.now() + ms);
+    await db
+      .update(ads)
+      .set({ status: "approved", startsAt: at(3_600_000), endsAt: at(7_200_000) })
+      .where(eq(ads.id, ad!.id));
+    expect((await del(owner!, publicId)).status).toBe(409);
+    // Its end has passed but the end sweep hasn't closed it (while ads are switched off it may
+    // still be owed time): still blocks.
+    await db
+      .update(ads)
+      .set({ startsAt: at(-7_200_000), endsAt: at(-1000) })
+      .where(eq(ads.id, ad!.id));
+    expect((await del(owner!, publicId)).status).toBe(409);
+    // Stopped or rejected ads don't block.
+    for (const status of ["stopped", "rejected"] as const) {
+      await db.update(ads).set({ status }).where(eq(ads.id, ad!.id));
+      expect((await del(owner!, publicId)).status).toBe(200);
+      await db
+        .update(products)
+        .set({ deletedAt: null, status: "active", limitHeldUntil: null })
+        .where(eq(products.id, p!.id));
+    }
+    // Ended and closed by the sweep: the item can go.
+    await db.update(ads).set({ status: "approved", endToldAt: new Date() }).where(eq(ads.id, ad!.id));
+    expect((await del(owner!, publicId)).status).toBe(200);
+  });
+
+  it("deleted products don't count toward 5,000, but every product ever made is capped at 20,000", async () => {
+    const fill = (n: number, deleted: boolean) =>
+      db.execute(sql`
+        insert into products (shop_id, public_id, name, search_text, status, deleted_at)
+        select ${A.shopId}, ${deleted ? "d" : "k"} || lpad(g::text, 11, '0'), 'Filler', 'filler', 'draft',
+               ${deleted ? sql`now()` : sql`null`}
+        from generate_series(1, ${n}) g`);
+    const draft = () => createProduct(A.shop, A.shopId, owner!.id, phone({ status: "draft" }));
+    // The fixture's charger plus 4,999 drafts: 5,000 kept products, so a new one is refused.
+    await fill(4999, false);
+    await expect(draft()).rejects.toMatchObject({ message: expect.stringContaining("up to 5,000 products") });
+    // Deleting them frees the room.
+    await db.execute(
+      sql`update products set deleted_at = now() where shop_id = ${A.shopId} and name = 'Filler'`,
+    );
+    await expect(draft()).resolves.toBeTruthy();
+    // 20,000 rows ever made (deleted included) is the end, with its own message.
+    await fill(20_000 - 5_001, true);
+    await expect(draft()).rejects.toMatchObject({
+      message: "This shop has added and deleted too many products to add more. Ask Yene Store for help.",
+    });
   });
 });

@@ -85,6 +85,7 @@ function rowsQuery() {
       productStatus: products.status,
       productHiddenAt: products.platformHiddenAt,
       productHiddenReason: products.platformHiddenReason,
+      productDeletedAt: products.deletedAt,
       reporterFirst: users.firstName,
       reporterLast: users.lastName,
       reporterForgotten: users.forgottenAt,
@@ -124,6 +125,7 @@ function view(x: Row) {
             status: x.productStatus,
             hiddenByStaff: x.productHiddenAt !== null,
             hiddenReason: x.productHiddenReason,
+            deletedByShop: x.productDeletedAt !== null,
           },
   };
 }
@@ -210,6 +212,7 @@ export async function hideReportedProduct(id: number, staffId: number, reason: s
       .where(and(eq(products.shopId, r.shopId), eq(products.id, r.productId)))
       .for("update");
     if (!p) throw new ApiError(404, "not_found", "Item not found.");
+    if (p.deletedAt) throw new ApiError(409, "conflict", "The shop already deleted this item.");
     if (p.platformHiddenAt) throw new ApiError(409, "conflict", "Yene Store already hid this item.");
     await tx
       .select({ id: reports.id })
@@ -277,6 +280,7 @@ export async function allowProduct(productId: number, staffId: number) {
       staffId,
       "Another staff member must allow an item from a shop you work or worked for.",
     );
+    if (p.deletedAt) throw new ApiError(409, "conflict", "The shop already deleted this item.");
     if (!p.platformHiddenAt) throw new ApiError(409, "conflict", "Yene Store didn't hide this item.");
     await tx
       .update(products)

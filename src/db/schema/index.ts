@@ -463,6 +463,17 @@ export const products = pgTable(
     platformHiddenReason: varchar({ length: 300 }),
     /** When it was first shown to buyers: "new items" for followers. */
     publishedAt: ts(),
+    /**
+     * Deleted by the shop (owner, 27 Dec): gone for buyers and the shop, kept only so past orders,
+     * receipts and reviews still show it. Status is hidden too, so every buyer query skips it.
+     */
+    deletedAt: ts(),
+    /**
+     * A product deleted while shown keeps its place in the plan's limit until this moment (the
+     * 1st of the next month, Addis Ababa time). Hiding first still frees the place at once, as
+     * hiding always does (owner's choice, 27 Dec).
+     */
+    limitHeldUntil: ts(),
     sort: integer().notNull().default(0),
     createdAt: createdAt(),
     updatedAt: createdAt(),

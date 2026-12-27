@@ -4,7 +4,7 @@ import { createApp } from "../app";
 import { db } from "../db";
 import { auditLog, outbox, platformStaff, products, reports, shopMembers, users } from "../db/schema";
 import { bearer, makeShop, makeUser, resetDb, type TestShop } from "../test/fixtures";
-import { manageProduct, updateProduct } from "./manage-catalogue";
+import { deleteProduct, manageProduct, updateProduct } from "./manage-catalogue";
 import type { User } from "./users";
 
 /** Reports from buyers, the staff Reports page, staff hiding an item, and Help's contact. */
@@ -191,6 +191,32 @@ describe("staff and reports", () => {
     expect((await call(`/v1/shops/bole-mobile/products/${publicId}`, buyer)).status).toBe(200);
     const actions = (await db.select({ a: auditLog.action }).from(auditLog)).map((x) => x.a);
     expect(actions).toEqual(expect.arrayContaining(["product.platform_hide", "product.platform_allow"]));
+  });
+
+  it("an item the shop deleted after the report: staff see it, can't hide it, the owner isn't told", async () => {
+    await report(buyer);
+    const [r] = await openRows();
+    await deleteProduct(s.shopId, owner.id, s.productPublicIds[0]!);
+    const list = await call("/v1/admin/buyer-reports", support);
+    expect(list.body.reports[0].product).toMatchObject({ deletedByShop: true, hiddenByStaff: false });
+    const res = await post(`/v1/admin/buyer-reports/${r!.id}/hide-item`, support, { reason: "Fake item" });
+    expect(res.status).toBe(409);
+    const [p] = await db.select().from(products).where(eq(products.id, r!.productId!));
+    expect(p!.platformHiddenAt).toBeNull();
+    expect(await openRows()).toHaveLength(1); // The report stays open for staff to close.
+    expect(await db.select().from(outbox).where(eq(outbox.chatId, owner.id))).toHaveLength(0);
+  });
+
+  it("an item staff hid and the shop then deleted can't be allowed back", async () => {
+    await report(buyer);
+    const [r] = await openRows();
+    await post(`/v1/admin/buyer-reports/${r!.id}/hide-item`, support, { reason: "Fake item, not original" });
+    await deleteProduct(s.shopId, owner.id, s.productPublicIds[0]!);
+    const before = (await db.select().from(outbox).where(eq(outbox.chatId, owner.id))).length;
+    expect((await post(`/v1/admin/products/${r!.productId}/allow`, admin, {})).status).toBe(409);
+    const [p] = await db.select().from(products).where(eq(products.id, r!.productId!));
+    expect(p!.platformHiddenAt).not.toBeNull();
+    expect(await db.select().from(outbox).where(eq(outbox.chatId, owner.id))).toHaveLength(before);
   });
 
   it("a shop report has no item to hide", async () => {

@@ -1,4 +1,4 @@
-import { count, eq, sql } from "drizzle-orm";
+import { count, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../db";
 import { auditLog, products, shops } from "../db/schema";
 import { inShop, type ShopId } from "../db/scope";
@@ -40,7 +40,11 @@ const invalid = (field: string, message: string) =>
 const oneLine = (s: string) => s.trim().replace(/\s+/g, " ");
 
 async function productCount(shopId: ShopId, conn: Pick<typeof db, "select"> = db): Promise<number> {
-  const [row] = await conn.select({ n: count() }).from(products).where(inShop(products.shopId, shopId));
+  // Deleted products don't count: they can never be shown or edited again.
+  const [row] = await conn
+    .select({ n: count() })
+    .from(products)
+    .where(inShop(products.shopId, shopId, isNull(products.deletedAt)));
   return row?.n ?? 0;
 }
 

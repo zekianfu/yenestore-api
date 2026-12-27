@@ -548,7 +548,9 @@ export async function createAd(shopId: ShopId, userId: number, raw: AdInput) {
               eq(products.publicId, raw.productId),
               eq(products.status, "active"),
             ),
-          );
+          )
+          // Queues behind a delete of the same product, so no ad lands on a deleted item.
+          .for("share");
         if (!p)
           throw new ApiError(422, "validation_failed", "Choose a product buyers can see.", {
             productId: "Invalid",

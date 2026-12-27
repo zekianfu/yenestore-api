@@ -88,6 +88,7 @@ import {
   catalogueSetup,
   createCategory,
   createProduct,
+  deleteProduct,
   manageProduct,
   manageProducts,
   runningLow,
@@ -853,6 +854,14 @@ v1.put("/manage/:code/products/:publicId", async (c) => {
   const input = await body(c, productBody);
   await updateProduct(shop, shopId, user.id, publicId, input);
   return c.json(await manageProduct(shopId, publicId));
+});
+
+// Delete a product: owner and managers (EDITORS), like editing it. Can't be undone.
+v1.delete("/manage/:code/products/:publicId", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  await deleteProduct(shopId, user.id, productParam(c));
+  return c.json({ ok: true });
 });
 
 v1.post("/manage/:code/categories", async (c) => {

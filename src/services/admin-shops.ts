@@ -1,5 +1,5 @@
 import { adminShopBilling } from "./billing";
-import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
   applications,
@@ -159,7 +159,8 @@ export async function shopDetail(id: number, role: PlatformRole) {
       active: num(sql`count(*) filter (where ${products.status} = 'active')`),
     })
     .from(products)
-    .where(inShop(products.shopId, shopId));
+    // Products the shop deleted are kept only for past orders: not counted here.
+    .where(inShop(products.shopId, shopId, isNull(products.deletedAt)));
   const [o] = await db
     .select({
       all: num(sql`count(*)`),
