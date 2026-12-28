@@ -118,6 +118,15 @@ describe("simple default sign-up (optional checks off)", () => {
     const again = await saved(seller!, { shopName: "Second Shop" });
     expect(again.application!.status).toBe("draft");
   });
+
+  it("hides an old approved application after its shop is closed", async () => {
+    await saved(seller!, { shopName: "Old Shop", shopType: "phones", city: "Addis Ababa" });
+    const created = await call("/v1/apply/submit", as(seller!, "POST", {}));
+    expect(created.status).toBe(200);
+    await db.execute(sql`update shops set status = 'closed'`);
+    const fresh = (await (await call("/v1/apply", as(seller!))).json()) as View;
+    expect(fresh.application).toBeNull();
+  });
 });
 
 describe("applying, step by step (with strict sign-up switches on)", () => {

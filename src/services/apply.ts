@@ -189,9 +189,19 @@ async function latest(userId: number) {
     .where(
       and(
         eq(applications.userId, userId),
-        // After deleting their account, an old approved request is the closed shop's history, not
-        // theirs. A declined one still counts, so the 30-day wait before applying again holds.
-        sql`(${applications.status} <> 'approved' or ${applications.createdAt} > coalesce((select forgotten_at from ${users} where id = ${userId}), '-infinity'::timestamptz))`,
+        // After deleting their account, deleting/closing the shop, or leaving it, an old approved
+        // request is history, not theirs. A declined one still counts when the 30-day wait is on.
+        sql`(
+          ${applications.status} <> 'approved'
+          or (
+            ${applications.createdAt} > coalesce((select forgotten_at from ${users} where id = ${userId}), '-infinity'::timestamptz)
+            and exists (
+              select 1 from shops s
+              inner join shop_members sm on sm.shop_id = s.id and sm.user_id = ${userId}
+              where s.id = ${applications.shopId} and s.status <> 'closed'
+            )
+          )
+        )`,
       ),
     )
     .orderBy(desc(applications.id))
@@ -210,8 +220,8 @@ export async function getApplication(userId: number) {
   // A city taken off the list later stays choosable for an application that already has it.
   const cities = await cityList();
   if (a?.city && !cities.includes(a.city)) cities.splice(cities.length - 1, 0, a.city);
-  // A declined application is in the past: the fee shown is the one a new application pays.
-  const fresh = !a || a.status === "declined";
+  // A declined or old approved application is in the past: the fee shown is for a new shop.
+  const fresh = !a || a.status === "declined" || a.status === "approved";
   const fee = await feeFor(fresh ? ({ submittedAt: null, feeSantim: null } as Application) : a);
   return { ...view(a, u, fee, rules), cities, reapplyDays: REAPPLY_DAYS };
 }
