@@ -18,9 +18,36 @@ import {
   type PaperKind,
 } from "./storage";
 import { requireKind } from "./kinds";
-import { requireOn } from "./switches";
+import { offSwitches, requireOn } from "./switches";
 import { cityList } from "./settings";
 import { cleanReference, DUPLICATE, getBilling, payMethods, type PayMethod } from "./billing";
+import { createShopFromApplicationTx } from "./admin-applications";
+
+export interface SignupRules {
+  proof: boolean;
+  tin: boolean;
+  pin: boolean;
+  shopPhoto: boolean;
+  review: boolean;
+  terms: boolean;
+  approval: boolean;
+  reapplyWait: boolean;
+}
+
+/** Which optional sign-up steps/checks are currently switched on (all start off). */
+export async function signupRules(conn: Conn = db): Promise<SignupRules> {
+  const off = await offSwitches(conn);
+  return {
+    proof: !off.has("signup_proof"),
+    tin: !off.has("signup_tin"),
+    pin: !off.has("signup_pin"),
+    shopPhoto: !off.has("signup_shop_photo"),
+    review: !off.has("signup_review"),
+    terms: !off.has("signup_terms"),
+    approval: !off.has("signup_approval"),
+    reapplyWait: !off.has("signup_reapply_wait"),
+  };
+}
 
 /**
  * Applying to open a shop (plan section 4.1, picture 4). The application is saved after every
@@ -71,6 +98,8 @@ function view(
   a: Application | null,
   user: { phone: string | null; phoneVerifiedAt: Date | null },
   fee: Fee | null,
+  rules: SignupRules,
+  approvedCode: string | null = null,
 ) {
   const phoneOk = Boolean(user.phone && user.phoneVerifiedAt && !user.phone.startsWith("+888"));
   if (!a) {
@@ -80,6 +109,8 @@ function view(
       application: null,
       missing: [] as string[],
       phoneOk,
+      rules,
+      approvedCode: null as string | null,
       fee: due && {
         dueSantim: due.dueSantim,
         methods: due.methods,
@@ -108,12 +139,14 @@ function view(
       decidedAt: a.decidedAt,
       decisionNote: a.status === "needs_info" || a.status === "declined" ? a.decisionNote : null,
       reapplyAfter:
-        a.status === "declined" && a.decidedAt
+        rules.reapplyWait && a.status === "declined" && a.decidedAt
           ? new Date(a.decidedAt.getTime() + REAPPLY_DAYS * 86_400_000)
           : null,
     },
-    missing: missing(a, phoneOk, fee?.dueSantim ?? 0),
+    missing: missing(a, phoneOk, fee?.dueSantim ?? 0, rules),
     phoneOk,
+    rules,
+    approvedCode,
     // Only shown while there is something to pay. The accounts are where the applicant pays.
     fee:
       fee && fee.dueSantim > 0
@@ -130,14 +163,19 @@ function view(
 }
 
 /** Everything that must be there before sending. The app shows these; the server enforces them. */
-export function missing(a: Application, phoneOk: boolean, feeSantim = 0): string[] {
+export function missing(
+  a: Application,
+  phoneOk: boolean,
+  feeSantim = 0,
+  rules: Pick<SignupRules, "proof" | "tin"> = { proof: true, tin: true },
+): string[] {
   const out: string[] = [];
   if (!a.shopName || a.shopName.length < 2) out.push("shopName");
   if (!a.shopType) out.push("shopType");
   if (!a.city) out.push("city");
   if (!phoneOk) out.push("phone");
-  if (!a.proof || !a.proofKey) out.push("proof");
-  if (a.proof === "licence" && !a.tin) out.push("tin");
+  if (rules.proof && (!a.proof || !a.proofKey)) out.push("proof");
+  if (rules.proof && rules.tin && a.proof === "licence" && !a.tin) out.push("tin");
   // The shop's pin is optional (owner, 27 Dec): the phone's location is only right when the
   // applicant stands in the shop, so staff check the area and papers instead when there is none.
   if (feeSantim > 0 && (!a.feeMethod || !a.feeReference || !a.feeReceiptKey)) out.push("fee");
@@ -168,19 +206,19 @@ async function userRow(userId: number) {
 }
 
 export async function getApplication(userId: number) {
-  const [a, u] = await Promise.all([latest(userId), userRow(userId)]);
+  const [a, u, rules] = await Promise.all([latest(userId), userRow(userId), signupRules()]);
   // A city taken off the list later stays choosable for an application that already has it.
   const cities = await cityList();
   if (a?.city && !cities.includes(a.city)) cities.splice(cities.length - 1, 0, a.city);
   // A declined application is in the past: the fee shown is the one a new application pays.
   const fresh = !a || a.status === "declined";
   const fee = await feeFor(fresh ? ({ submittedAt: null, feeSantim: null } as Application) : a);
-  return { ...view(a, u, fee), cities, reapplyDays: REAPPLY_DAYS };
+  return { ...view(a, u, fee, rules), cities, reapplyDays: REAPPLY_DAYS };
 }
 
-/** A declined business waits REAPPLY_DAYS before a new application can start. */
-function refuseIfWaiting(last: Application | null) {
-  if (last?.status !== "declined" || !last.decidedAt) return;
+/** A declined business waits REAPPLY_DAYS before a new application can start (when switched on). */
+function refuseIfWaiting(last: Application | null, waitOn: boolean) {
+  if (!waitOn || last?.status !== "declined" || !last.decidedAt) return;
   const after = new Date(last.decidedAt.getTime() + REAPPLY_DAYS * 86_400_000);
   if (after > new Date())
     throw new ApiError(409, "conflict", `You can apply again from ${after.toDateString()}.`, {
@@ -196,7 +234,8 @@ async function editable(userId: number): Promise<Application> {
       throw new ApiError(409, "conflict", "Your application was sent. We'll message you when it's checked.");
     return last;
   }
-  refuseIfWaiting(last);
+  const rules = await signupRules();
+  refuseIfWaiting(last, rules.reapplyWait);
   await requireOn("signups"); // A new application; ones already started or sent carry on.
   // The partial unique index makes a second open application impossible, even at the same moment.
   const [made] = await db.insert(applications).values({ userId }).onConflictDoNothing().returning();
@@ -327,7 +366,8 @@ export async function saveApplication(userId: number, patch: ApplicationPatch) {
   );
   await deletePapers(gone);
   await prunePapers(saved.id, [...kept, ...recorded]);
-  return view(saved, await userRow(userId), await feeFor(saved));
+  const [u, fee, rules] = await Promise.all([userRow(userId), feeFor(saved), signupRules()]);
+  return view(saved, u, fee, rules);
 }
 
 /** Receipts the application's opening payments point at (kept even after a new one is sent). */
@@ -356,9 +396,9 @@ export async function createApplicationUpload(userId: number, kind: PaperKind, c
  * Sends the application. When an opening fee is due the first time, `seenFeeSantim` is the fee the
  * applicant saw and paid: a fee changed meanwhile is refused, never recorded as paid.
  */
-export async function submitApplication(userId: number, seenFeeSantim?: number) {
+export async function submitApplication(userId: number, seenFeeSantim?: number, agree?: boolean) {
   const u = await userRow(userId);
-  const sent = await db
+  const { sent, rules, approvedCode } = await db
     .transaction(async (tx) => {
       const [a] = await tx
         .select()
@@ -366,8 +406,13 @@ export async function submitApplication(userId: number, seenFeeSantim?: number) 
         .where(and(eq(applications.userId, userId), inArray(applications.status, [...EDITABLE])))
         .for("update");
       if (!a) throw new ApiError(409, "conflict", "There is nothing to send.");
+      const rules = await signupRules(tx);
+      if (rules.terms && agree !== true)
+        throw new ApiError(422, "validation_failed", "Please agree to the terms to continue.", {
+          agree: "Required",
+        });
       const fee = await feeFor(a, tx);
-      const v = view(a, u, fee);
+      const v = view(a, u, fee, rules);
       if (v.missing.length)
         throw new ApiError(422, "validation_failed", "Some answers are still missing.", {
           missing: v.missing,
@@ -383,14 +428,14 @@ export async function submitApplication(userId: number, seenFeeSantim?: number) 
       // An application already sent and asked for more can always come back.
       if (!resent) {
         await requireOn("signups", tx);
-        if (a.proof === "id") await requireOn("no_licence", tx);
+        if (rules.proof && a.proof === "id") await requireOn("no_licence", tx);
       }
       const [sent] = await tx
         .update(applications)
         .set({
           status: "submitted",
           phone: u.phone,
-          agreedAt: sql`now()`,
+          agreedAt: agree ? sql`now()` : a.agreedAt,
           submittedAt: sql`now()`,
           updatedAt: sql`now()`,
           // Fixed the first time it is sent; a resend keeps the amount it was sent with.
@@ -415,6 +460,17 @@ export async function submitApplication(userId: number, seenFeeSantim?: number) 
           note: "Paid before the opening fee was removed: send it back (check the amount on the receipt).",
           decidedAt: sql`now()`,
         });
+
+      // When manual staff approval is off (and no opening fee receipt needs checking), create the
+      // shop right away so the seller can add products and sell immediately.
+      if (!rules.approval && fee.dueSantim === 0) {
+        const created = await createShopFromApplicationTx(tx, sent!, u, null, {
+          action: "application.auto_approve",
+          auto: true,
+        });
+        return { sent: created.application, rules, approvedCode: created.code };
+      }
+
       await tx.insert(auditLog).values({
         actorUserId: userId,
         action: resent ? "application.resend" : "application.submit",
@@ -448,7 +504,7 @@ export async function submitApplication(userId: number, seenFeeSantim?: number) 
           buttons: [[{ text: both("Open", "ክፈት"), url: adminRequestLink(env.TELEGRAM_BOT_USERNAME, a.id) }]],
         });
       }
-      return sent!;
+      return { sent: sent!, rules, approvedCode: null as string | null };
     })
     .catch((err: unknown) => {
       if (isUniqueViolation(err, "payments_reference_key")) throw DUPLICATE();
@@ -460,7 +516,7 @@ export async function submitApplication(userId: number, seenFeeSantim?: number) 
     sent.feeReceiptKey,
     ...(await paymentReceipts(sent.id)),
   ]);
-  return view(sent, u, await feeFor(sent));
+  return view(sent, u, await feeFor(sent), rules, approvedCode);
 }
 
 /**

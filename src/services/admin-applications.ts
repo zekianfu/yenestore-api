@@ -18,7 +18,7 @@ import { isUniqueViolation } from "../lib/db-errors";
 import { randomId } from "../lib/ids";
 import { both, dayBoth } from "../lib/say";
 import { isValidShopCode, shortShopLink } from "../lib/start-param";
-import { missing, REAPPLY_DAYS } from "./apply";
+import { missing, REAPPLY_DAYS, signupRules } from "./apply";
 import { queueMessage } from "./queue";
 import { readPaper, type PaperKind } from "./storage";
 
@@ -169,7 +169,8 @@ async function checksFor(a: Application, u: typeof users.$inferSelect) {
       ...same.map((s) => (s.status === "approved" && s.shopName ? s.shopName : `request #${s.id}`)),
     );
   }
-  const left = missing(a, phoneOkOf(u), a.feeSantim ?? 0);
+  const rules = await signupRules();
+  const left = missing(a, phoneOkOf(u), a.feeSantim ?? 0, rules);
   return { phoneShared, phoneUsedBy, tinUsedBy, missing: left };
 }
 
@@ -321,92 +322,118 @@ export async function approveRequest(id: number, reviewerId: number) {
   return { ...(await getRequest(id)), approvedCode: result.code };
 }
 
+/**
+ * Creates the shop from an application (shared by manual approval and instant auto-approval when
+ * `signup_approval` is off). Runs inside the caller's transaction with the application row locked.
+ */
+export async function createShopFromApplicationTx(
+  tx: Conn,
+  a: Application,
+  u: typeof users.$inferSelect,
+  reviewerId: number | null,
+  opts: { action?: string; auto?: boolean } = {},
+) {
+  // One approval picks a code at a time, so two "Bole Mobile" requests can't both take "bole".
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('yenestore:shop-code'))`);
+  const code = await suggestCode(a.shopName!, a.id, tx);
+  const [shop] = await tx
+    .insert(shops)
+    .values({
+      code,
+      name: a.shopName!,
+      type: a.shopType!,
+      status: "setup",
+      // The phone buyers see is left empty: the owner picks it on the setup checklist (the
+      // number they applied with is offered there), so a personal number is never shown by itself.
+      city: a.city,
+      area: a.area?.slice(0, 64) ?? null,
+    })
+    .returning({ id: shops.id });
+  await tx.insert(shopCodes).values({ code, shopId: shop!.id });
+  await tx.insert(branches).values({
+    shopId: shop!.id,
+    name: (a.area || a.city || a.shopName!).slice(0, 80),
+    address: [a.area, a.city].filter(Boolean).join(", ").slice(0, 200) || null,
+    isDefault: true,
+  });
+  await tx.insert(shopMembers).values({ shopId: shop!.id, userId: a.userId, role: "owner" });
+  const [updated] = await tx
+    .update(applications)
+    .set({
+      status: "approved",
+      decidedAt: sql`now()`,
+      decidedBy: reviewerId,
+      decisionNote: null,
+      shopId: shop!.id,
+      updatedAt: sql`now()`,
+    })
+    .where(eq(applications.id, a.id))
+    .returning();
+  // The opening fee is confirmed with the approval: the reviewer checked the receipt with it.
+  if ((a.feeSantim ?? 0) > 0) {
+    const fee = await tx
+      .update(payments)
+      .set({
+        status: "confirmed",
+        shopId: shop!.id,
+        decidedBy: reviewerId,
+        decidedAt: sql`now()`,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(eq(payments.applicationId, a.id), eq(payments.kind, "opening"), eq(payments.status, "waiting")),
+      )
+      .returning({ id: payments.id });
+    if (fee.length === 0)
+      throw new ApiError(422, "validation_failed", "The opening fee wasn't sent. Ask for more instead.", {
+        missing: ["fee"],
+      });
+  }
+  await tx.insert(auditLog).values({
+    shopId: shop!.id,
+    actorUserId: reviewerId ?? a.userId,
+    action: opts.action ?? "application.approve",
+    target: `application:${a.id}`,
+    data: { code },
+  });
+  const shortUrl = shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, code);
+  await queueMessage(tx, {
+    chatId: a.userId,
+    dedupeKey: `app${a.id}:approved`,
+    text: opts.auto
+      ? both(
+          `Welcome, ${u.firstName}! Your shop ${a.shopName} is created.\n` +
+            `Your shop link is ready: ${shortUrl}\n` +
+            `Add your logo and first products. Buyers will not see the shop until you open it.`,
+          `እንኳን ደህና መጡ፣ ${u.firstName}! ሱቅዎ ${a.shopName} ተፈጥሯል።\n` +
+            `የሱቅዎ ሊንክ ዝግጁ ነው፦ ${shortUrl}\n` +
+            `አርማዎንና የመጀመሪያ ምርቶችዎን ያስገቡ። ሱቁን እስኪከፍቱት ድረስ ገዢዎች አያዩትም።`,
+        )
+      : both(
+          `Good news, ${u.firstName}! ${a.shopName} is approved.\n` +
+            `Your shop link is ready: ${shortUrl}\n` +
+            `Add your logo and first products. Buyers will not see the shop until you open it.`,
+          `መልካም ዜና፣ ${u.firstName}! ${a.shopName} ጸድቋል።\n` +
+            `የሱቅዎ ሊንክ ዝግጁ ነው፦ ${shortUrl}\n` +
+            `አርማዎንና የመጀመሪያ ምርቶችዎን ያስገቡ። ሱቁን እስኪከፍቱት ድረስ ገዢዎች አያዩትም።`,
+        ),
+    buttons: [[{ text: both("Set up my shop", "ሱቄን አዘጋጅ"), url: link(`manage_${code}`) }]],
+  });
+  return { code, application: updated! };
+}
+
 function approveTx(id: number, reviewerId: number) {
   return db.transaction(async (tx) => {
     const { a, u } = await loadRequest(id, tx, true);
     mustBeSent(a, reviewerId);
-    const left = missing(a, phoneOkOf(u), a.feeSantim ?? 0);
+    const rules = await signupRules(tx);
+    const left = missing(a, phoneOkOf(u), a.feeSantim ?? 0, rules);
     if (u.phone !== a.phone) left.push("phone");
     if (left.length)
       throw new ApiError(422, "validation_failed", "This request is missing answers. Ask for more instead.", {
         missing: left,
       });
-    // One approval picks a code at a time, so two "Bole Mobile" requests can't both take "bole".
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('yenestore:shop-code'))`);
-    const code = await suggestCode(a.shopName!, a.id, tx);
-    const [shop] = await tx
-      .insert(shops)
-      .values({
-        code,
-        name: a.shopName!,
-        type: a.shopType!,
-        status: "setup",
-        // The phone buyers see is left empty: the owner picks it on the setup checklist (the
-        // number they applied with is offered there), so a personal number is never shown by itself.
-        city: a.city,
-        area: a.area?.slice(0, 64) ?? null,
-      })
-      .returning({ id: shops.id });
-    await tx.insert(shopCodes).values({ code, shopId: shop!.id });
-    await tx.insert(branches).values({
-      shopId: shop!.id,
-      name: (a.area || a.city || a.shopName!).slice(0, 80),
-      address: [a.area, a.city].filter(Boolean).join(", ").slice(0, 200) || null,
-      isDefault: true,
-    });
-    await tx.insert(shopMembers).values({ shopId: shop!.id, userId: a.userId, role: "owner" });
-    await tx
-      .update(applications)
-      .set({
-        status: "approved",
-        decidedAt: sql`now()`,
-        decidedBy: reviewerId,
-        decisionNote: null,
-        shopId: shop!.id,
-        updatedAt: sql`now()`,
-      })
-      .where(eq(applications.id, a.id));
-    // The opening fee is confirmed with the approval: the reviewer checked the receipt with it.
-    if ((a.feeSantim ?? 0) > 0) {
-      const fee = await tx
-        .update(payments)
-        .set({
-          status: "confirmed",
-          shopId: shop!.id,
-          decidedBy: reviewerId,
-          decidedAt: sql`now()`,
-          updatedAt: sql`now()`,
-        })
-        .where(
-          and(eq(payments.applicationId, a.id), eq(payments.kind, "opening"), eq(payments.status, "waiting")),
-        )
-        .returning({ id: payments.id });
-      if (fee.length === 0)
-        throw new ApiError(422, "validation_failed", "The opening fee wasn't sent. Ask for more instead.", {
-          missing: ["fee"],
-        });
-    }
-    await tx.insert(auditLog).values({
-      shopId: shop!.id,
-      actorUserId: reviewerId,
-      action: "application.approve",
-      target: `application:${a.id}`,
-      data: { code },
-    });
-    await queueMessage(tx, {
-      chatId: a.userId,
-      dedupeKey: `app${a.id}:approved`,
-      text: both(
-        `Good news, ${u.firstName}! ${a.shopName} is approved.\n` +
-          `Your shop link is ready: ${shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, code)}\n` +
-          `Add your logo and first products. Buyers will not see the shop until you open it.`,
-        `መልካም ዜና፣ ${u.firstName}! ${a.shopName} ጸድቋል።\n` +
-          `የሱቅዎ ሊንክ ዝግጁ ነው፦ ${shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, code)}\n` +
-          `አርማዎንና የመጀመሪያ ምርቶችዎን ያስገቡ። ሱቁን እስኪከፍቱት ድረስ ገዢዎች አያዩትም።`,
-      ),
-      buttons: [[{ text: both("Set up my shop", "ሱቄን አዘጋጅ"), url: link(`manage_${code}`) }]],
-    });
-    return { code };
+    return { code: (await createShopFromApplicationTx(tx, a, u, reviewerId)).code };
   });
 }
 

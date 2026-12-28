@@ -4,6 +4,7 @@ import { createApp } from "../app";
 import { db } from "../db";
 import { outbox, platformStaff, shops, variantStock } from "../db/schema";
 import { bearer, makeUser, resetDb } from "../test/fixtures";
+import { clearSwitchCache, setSwitch } from "./switches";
 import type { User } from "./users";
 
 // Storage isn't running in tests: pretend the applicant's licence photo was uploaded.
@@ -44,6 +45,9 @@ describe("the whole journey", () => {
     const admin = await makeUser({ name: "Rahel" });
     const buyer = await makeUser({ name: "Hana" });
     await db.insert(platformStaff).values({ userId: admin.id, role: "super_admin" });
+    clearSwitchCache();
+    for (const k of ["signup_proof", "signup_tin", "signup_terms", "signup_approval"] as const)
+      await setSwitch(admin.id, k, true, null);
 
     // 1. A business applies with a licence.
     const draft = await call<{ application: { id: number } }>(seller, "PUT", "/apply", {

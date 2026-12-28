@@ -1211,10 +1211,12 @@ v1.post("/apply/submit", async (c) => {
   const user = c.get("user");
   const { agree, feeSantim } = await body(
     c,
-    z.object({ agree: z.literal(true), feeSantim: z.number().int().min(0).max(100_000_000_00).optional() }),
+    z.object({
+      agree: z.boolean().optional(),
+      feeSantim: z.number().int().min(0).max(100_000_000_00).optional(),
+    }),
   );
-  void agree;
-  return c.json(await submitApplication(user.id, feeSantim));
+  return c.json(await submitApplication(user.id, feeSantim, agree));
 });
 
 // ── Super admin: shop requests (step 3b, plan section 4.2) ────

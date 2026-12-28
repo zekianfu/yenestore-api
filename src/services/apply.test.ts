@@ -4,6 +4,7 @@ import { createApp } from "../app";
 import { db } from "../db";
 import { applications, outbox, platformStaff } from "../db/schema";
 import { bearer, makeUser, resetDb } from "../test/fixtures";
+import { clearSwitchCache, setSwitch } from "./switches";
 import type { User } from "./users";
 
 // Storage is not running in tests: pretend these keys were uploaded, and record deletions.
@@ -71,6 +72,7 @@ async function complete(u: User) {
 
 beforeEach(async () => {
   await resetDb();
+  clearSwitchCache();
   uploaded.clear();
   deleted.length = 0;
   headDelayMs = 0;
@@ -78,7 +80,50 @@ beforeEach(async () => {
   await db.insert(platformStaff).values({ userId: admin!.id, role: "super_admin" });
 });
 
-describe("applying, step by step", () => {
+async function enableStrictSignup() {
+  for (const k of [
+    "signup_proof",
+    "signup_tin",
+    "signup_pin",
+    "signup_shop_photo",
+    "signup_review",
+    "signup_terms",
+    "signup_approval",
+    "signup_reapply_wait",
+  ] as const) {
+    await setSwitch(admin!.id, k, true, null);
+  }
+}
+
+describe("simple default sign-up (optional checks off)", () => {
+  it("creates the shop right away with just name, kind, city, and verified phone", async () => {
+    const first = await saved(seller!, { shopName: "Bole Mobile", shopType: "phones", city: "Addis Ababa" });
+    expect(first.application!.status).toBe("draft");
+    expect(first.missing).toEqual([]);
+
+    const res = await call("/v1/apply/submit", as(seller!, "POST", {}));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as View & { approvedCode: string | null };
+    expect(body.application!.status).toBe("approved");
+    expect(body.approvedCode).toBeTruthy();
+  });
+
+  it("lets a declined applicant apply again immediately when the 30-day wait is off", async () => {
+    await saved(seller!, { shopName: "First Shop", shopType: "phones", city: "Addis Ababa" });
+    await db.update(applications).set({
+      status: "declined",
+      decidedAt: sql`now() - interval '1 hour'`,
+      decisionNote: "Try again",
+    });
+    const again = await saved(seller!, { shopName: "Second Shop" });
+    expect(again.application!.status).toBe("draft");
+  });
+});
+
+describe("applying, step by step (with strict sign-up switches on)", () => {
+  beforeEach(async () => {
+    await enableStrictSignup();
+  });
   it("saves each step, says what is missing, and sends once everything is there", async () => {
     const empty = (await (await call("/v1/apply", as(seller!))).json()) as View & { cities: string[] };
     expect(empty.application).toBeNull();
@@ -211,7 +256,8 @@ describe("who can apply", () => {
     expect(await db.select().from(applications)).toHaveLength(1);
   });
 
-  it("after a decline, a new application can start only after 30 days", async () => {
+  it("after a decline, a new application can start only after 30 days (when wait switch is on)", async () => {
+    await enableStrictSignup();
     await complete(seller!);
     await submit(seller!);
     await db.update(applications).set({

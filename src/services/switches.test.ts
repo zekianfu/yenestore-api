@@ -8,7 +8,7 @@ import { bearer, makeShop, makeUser, resetDb, type TestShop } from "../test/fixt
 import { changeStatus, placeOrder } from "./orders";
 import { createProduct } from "./manage-catalogue";
 import { createUpload } from "./storage";
-import { clearSwitchCache, isOn } from "./switches";
+import { clearSwitchCache, isOn, setSwitch } from "./switches";
 import type { User } from "./users";
 
 const app = createApp();
@@ -50,15 +50,34 @@ beforeEach(async () => {
 });
 
 describe("feature switches", () => {
-  it("are all on with no rows, and only a super admin can see or change them", async () => {
+  it("has expected defaults (core features on, optional sign-up checks off), and only a super admin can see or change them", async () => {
     const pub = await call("/v1/switches", buyer);
-    expect(await pub.json()).toEqual({ off: [] });
+    expect(await pub.json()).toEqual({
+      off: [
+        "signup_proof",
+        "signup_tin",
+        "signup_pin",
+        "signup_shop_photo",
+        "signup_review",
+        "signup_terms",
+        "signup_approval",
+        "signup_reapply_wait",
+      ],
+    });
     const list = (await (await call("/v1/admin/switches", boss)).json()) as {
       switches: Array<{ key: string; on: boolean }>;
     };
     expect(list.switches.map((x) => x.key)).toEqual([
       "signups",
       "no_licence",
+      "signup_proof",
+      "signup_tin",
+      "signup_pin",
+      "signup_shop_photo",
+      "signup_review",
+      "signup_terms",
+      "signup_approval",
+      "signup_reapply_wait",
       "ordering",
       "opening",
       "team_invites",
@@ -77,7 +96,8 @@ describe("feature switches", () => {
       "ads",
       "foryou",
     ]);
-    expect(list.switches.every((x) => x.on)).toBe(true);
+    expect(list.switches.filter((x) => !x.key.startsWith("signup_")).every((x) => x.on)).toBe(true);
+    expect(list.switches.filter((x) => x.key.startsWith("signup_")).every((x) => !x.on)).toBe(true);
 
     for (const u of [reviewer, owner, buyer]) {
       expect((await call("/v1/admin/switches", u)).status).toBe(403);
@@ -95,7 +115,19 @@ describe("feature switches", () => {
       (await res.json()) as { switches: Array<{ key: string; on: boolean; note: string | null }> }
     ).switches.find((x) => x.key === "ordering");
     expect(row).toMatchObject({ on: false, note: "Fixing a stock problem" });
-    expect(await (await call("/v1/switches", buyer)).json()).toEqual({ off: ["ordering"] });
+    expect(await (await call("/v1/switches", buyer)).json()).toEqual({
+      off: [
+        "signup_proof",
+        "signup_tin",
+        "signup_pin",
+        "signup_shop_photo",
+        "signup_review",
+        "signup_terms",
+        "signup_approval",
+        "signup_reapply_wait",
+        "ordering",
+      ],
+    });
 
     await failsWith(placeOrder(s.shop, s.shopId, buyer, order()), "feature_off");
     // The shop can still move the order it already has.
@@ -150,6 +182,8 @@ describe("feature switches", () => {
   });
 
   it("with sign-ups and no-licence closed, a request asked for more still comes back; a new ID one doesn't", async () => {
+    await setSwitch(boss.id, "signup_proof", true, null);
+    await setSwitch(boss.id, "signup_approval", true, null);
     const [back, fresh] = await Promise.all([makeUser(), makeUser()]);
     const done = {
       shopName: "Selam Kitchen",

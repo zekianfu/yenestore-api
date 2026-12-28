@@ -14,6 +14,14 @@ import { ApiError } from "../lib/errors";
 export const SWITCHES = [
   "signups",
   "no_licence",
+  "signup_proof",
+  "signup_tin",
+  "signup_pin",
+  "signup_shop_photo",
+  "signup_review",
+  "signup_terms",
+  "signup_approval",
+  "signup_reapply_wait",
   "ordering",
   "opening",
   "team_invites",
@@ -34,10 +42,30 @@ export const SWITCHES = [
 ] as const;
 export type SwitchKey = (typeof SWITCHES)[number];
 
+/** Switches that start OFF on a fresh database (optional sign-up checks turned on later). */
+export const DEFAULT_OFF: ReadonlySet<SwitchKey> = new Set([
+  "signup_proof",
+  "signup_tin",
+  "signup_pin",
+  "signup_shop_photo",
+  "signup_review",
+  "signup_terms",
+  "signup_approval",
+  "signup_reapply_wait",
+]);
+
 /** What a person sees when they run into a switched-off feature. */
 const OFF_MESSAGE: Record<SwitchKey, string> = {
   signups: "New shop sign-ups are closed for now. Please try again later.",
   no_licence: "Right now only businesses with a trade licence can apply.",
+  signup_proof: "Trade licence and ID uploads are off during sign-up.",
+  signup_tin: "TIN is off during sign-up.",
+  signup_pin: "Shop location pin is off during sign-up.",
+  signup_shop_photo: "Shop photo is off during sign-up.",
+  signup_review: "The review step before creating a shop is off.",
+  signup_terms: "The terms checkbox is off during sign-up.",
+  signup_approval: "Manual staff approval is off: shops are created immediately.",
+  signup_reapply_wait: "The 30-day reapply wait is off.",
   ordering: "Ordering is paused for a short while. Please try again soon.",
   opening: "New shops can't open just now. Your setup is saved; try again later.",
   team_invites: "Team invites are paused for now. Please try again later.",
@@ -71,12 +99,14 @@ export async function offSwitches(conn: Conn = db): Promise<Set<SwitchKey>> {
   if (cache && Date.now() - cache.at < CACHE_MS) return cache.off;
   const started = generation;
   const rows = await conn
-    .select({ key: featureSwitches.key })
-    .from(featureSwitches)
-    .where(eq(featureSwitches.enabled, false));
-  const off = new Set(
-    rows.map((r) => r.key).filter((k): k is SwitchKey => (SWITCHES as readonly string[]).includes(k)),
-  );
+    .select({ key: featureSwitches.key, enabled: featureSwitches.enabled })
+    .from(featureSwitches);
+  const byKey = new Map(rows.map((r) => [r.key, r.enabled]));
+  const off = new Set<SwitchKey>();
+  for (const key of SWITCHES) {
+    const on = byKey.has(key) ? byKey.get(key)! : !DEFAULT_OFF.has(key);
+    if (!on) off.add(key);
+  }
   if (started === generation) cache = { at: Date.now(), off };
   return off;
 }
@@ -116,7 +146,7 @@ export async function listSwitches() {
       const r = byKey.get(key);
       return {
         key,
-        on: r ? r.enabled : true,
+        on: r ? r.enabled : !DEFAULT_OFF.has(key),
         note: r?.note ?? null,
         changedAt: r ? r.updatedAt.toISOString() : null,
         changedBy: r?.byFirst ? [r.byFirst, r.byLast].filter(Boolean).join(" ") : null,
@@ -194,7 +224,7 @@ export async function setSwitch(actorId: number, key: SwitchKey, on: boolean, no
       .from(featureSwitches)
       .where(eq(featureSwitches.key, key))
       .for("update");
-    const wasOn = before ? before.enabled : true;
+    const wasOn = before ? before.enabled : !DEFAULT_OFF.has(key);
     await tx
       .insert(featureSwitches)
       .values({ key, enabled: on, note: clean, updatedBy: actorId })

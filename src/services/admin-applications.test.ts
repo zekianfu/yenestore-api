@@ -14,6 +14,7 @@ import {
 } from "../db/schema";
 import { bearer, makeShop, makeUser, resetDb } from "../test/fixtures";
 import { codeCandidates } from "./admin-applications";
+import { clearSwitchCache, setSwitch } from "./switches";
 import type { User } from "./users";
 
 // Storage is not running in tests: pretend uploaded keys exist and serve a tiny picture.
@@ -92,6 +93,7 @@ let seller: User, admin: User, reviewer: User, support: User, buyer: User;
 
 beforeEach(async () => {
   await resetDb();
+  clearSwitchCache();
   uploaded.clear();
   [seller, admin, reviewer, support, buyer] = await Promise.all([
     makeUser({ name: "Selam" }),
@@ -105,6 +107,8 @@ beforeEach(async () => {
     { userId: reviewer!.id, role: "reviewer" },
     { userId: support!.id, role: "support" },
   ]);
+  for (const k of ["signup_proof", "signup_tin", "signup_terms", "signup_approval", "signup_reapply_wait"] as const)
+    await setSwitch(admin!.id, k, true, null);
 });
 
 describe("who can review", () => {

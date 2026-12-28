@@ -244,7 +244,11 @@ describe("deleting an account", () => {
     await expect(setShopStatus(s.shopId, admin.id, "reopen", null)).rejects.toMatchObject({ status: 409 });
   });
 
-  it("keeps a declined request as a wiped record, so the 30-day wait still holds", async () => {
+  it("keeps a declined request as a wiped record, so the 30-day wait still holds when switched on", async () => {
+    const admin = await makeUser();
+    const { clearSwitchCache, setSwitch } = await import("./switches");
+    clearSwitchCache();
+    await setSwitch(admin.id, "signup_reapply_wait", true, null);
     await db.insert(applications).values({
       userId: buyer.id,
       status: "declined",
