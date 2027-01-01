@@ -11,6 +11,18 @@ import { InitDataError, verifyInitData } from "../lib/telegram/init-data";
 import { verifySignedContact } from "../lib/telegram/contact";
 import { requireSession, type AuthEnv } from "../middleware/auth";
 import { getSearchListing, setSearchListing } from "../services/seo";
+import {
+  changeChannel,
+  connectState,
+  decidePost,
+  disconnect,
+  listChannels,
+  listPosts,
+  noteVisit,
+  postFollow,
+  postItem,
+  startConnect,
+} from "../services/channels";
 import { getProduct, listCategories, listProducts, priceCart } from "../services/catalogue";
 import {
   buyerOrdersEverywhere,
@@ -390,10 +402,14 @@ v1.post("/session", async (c) => {
     env.SESSION_SECRET,
   );
   const [memberships, admin] = await Promise.all([membershipsOf(user.id), platformRoleOf(user.id)]);
+  const entry = parseStartParam(verified.startParam);
+  // From a button in the shop's own channel: counted for the owner (services/channels.ts).
+  if ((entry.kind === "shop" || entry.kind === "product") && entry.post)
+    await noteVisit(user.id, entry.code, entry.post);
   return c.json({
     token,
     expiresAt,
-    entry: parseStartParam(verified.startParam),
+    entry,
     me: meView(user, memberships, admin),
   });
 });
@@ -1037,6 +1053,7 @@ v1.get("/manage/:code/low-stock", async (c) => {
 // Everyone on the team sells, writes down credit paid back and closes the day. The owner and
 // managers see and change the books; item costs and profit follow seesProfit (services/money.ts).
 
+const channelIds = z.array(z.number().int().min(1).max(2_000_000_000)).max(10);
 const moneyId = (c: Context, name: string) => {
   const n = positiveInt.max(2_000_000_000).safeParse(c.req.param(name));
   if (!n.success) throw new ApiError(404, "not_found", "Not found.");
@@ -1478,9 +1495,115 @@ v1.post("/manage/:code/posts", async (c) => {
     z.object({
       text: z.string().max(2000),
       photo: z.string().max(120).nullable().optional(),
+      followers: z.boolean().optional(),
+      channels: channelIds.optional(),
     }),
   );
   return c.json(await postToFollowers(shop, shopId, user.id, input), 201);
+});
+
+// ── Manage: the shop's own channels and groups ───────────────
+// Connecting, settings and disconnecting are the owner's; managers can look and post.
+
+v1.get("/manage/:code/channels", async (c) => {
+  const { shop, shopId, role } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  return c.json(await listChannels(shop, shopId, role));
+});
+
+v1.post("/manage/:code/channels/connect", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), OWNER);
+  const input = await body(
+    c,
+    z.object({ kind: z.enum(["channel", "group"]), invite: z.boolean().optional() }),
+  );
+  await writeLimit(user.id);
+  return c.json(await startConnect(shopId, user.id, input.kind, input.invite), 201);
+});
+
+v1.get("/manage/:code/channels/connect/:id", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), OWNER);
+  return c.json(await connectState(shopId, user.id, moneyId(c, "id")));
+});
+
+v1.get("/manage/:code/channels/posts", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  const id = z.coerce.number().int().min(1).max(2_000_000_000);
+  const channel = id.safeParse(c.req.query("channel"));
+  const before = id.safeParse(c.req.query("before"));
+  return c.json(
+    await listPosts(
+      shopId,
+      channel.success ? channel.data : null,
+      before.success ? before.data : null,
+      c.req.query("sort") === "best",
+    ),
+  );
+});
+
+v1.post("/manage/:code/channels/posts/:id", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const { post } = await body(c, z.object({ post: z.boolean() }));
+  return c.json({ result: await decidePost(shopId, moneyId(c, "id"), post) });
+});
+
+v1.post("/manage/:code/products/:id/channel-post", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const { channels } = await body(c, z.object({ channels: channelIds.min(1) }));
+  await writeLimit(user.id);
+  await postItem(shop, shopId, user.id, c.req.param("id"), channels);
+  return c.json({ ok: true }, 201);
+});
+
+v1.patch("/manage/:code/channels/:id", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), OWNER);
+  const patch = await body(
+    c,
+    z
+      .object({
+        language: z.enum(["en", "am"]),
+        newItems: z.boolean(),
+        discounts: z.boolean(),
+        reopen: z.boolean(),
+        soldOut: z.boolean(),
+        askFirst: z.boolean(),
+        welcome: z.boolean(),
+        maxPerDay: z.number().int().min(1).max(10),
+        fromHour: z.number().int().min(0).max(23),
+        toHour: z.number().int().min(1).max(24),
+      })
+      .partial(),
+  );
+  await writeLimit(user.id);
+  await changeChannel(shopId, user.id, moneyId(c, "id"), patch);
+  return c.json({ ok: true });
+});
+
+v1.delete("/manage/:code/channels/:id", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), OWNER);
+  await disconnect(shopId, user.id, moneyId(c, "id"));
+  return c.json({ ok: true });
+});
+
+v1.post("/manage/:code/channels/:id/follow-post", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const input = await body(
+    c,
+    z.object({
+      text: z.string().max(2000),
+      photo: z.string().max(120).nullable(),
+      giftPercent: z.number().int().min(1).max(90).nullable(),
+    }),
+  );
+  await writeLimit(user.id);
+  await postFollow(shop, shopId, user.id, moneyId(c, "id"), input);
+  return c.json({ ok: true }, 201);
 });
 
 /** A one-time upload address for one photo (5 minutes, fixed type and size). */
@@ -1632,6 +1755,7 @@ v1.post("/manage/:code/discounts", async (c) => {
       endsAt: when.nullable(),
       maxUses: z.number().int().min(1).max(1_000_000).nullable(),
       oncePerBuyer: z.boolean(),
+      followersOnly: z.boolean().optional(),
     }),
   );
   await writeLimit(user.id);
@@ -2391,6 +2515,7 @@ v1.put("/admin/billing", async (c) => {
       freeMonths: z.number().int().min(0).max(24).optional(),
       graceDays: z.number().int().min(0).max(30).optional(),
       freeFollowerReach: z.number().int().min(1).max(10_000_000).nullable().optional(),
+      channelsFree: z.boolean().optional(),
       payTo: z
         .object({
           telebirrNumber: opt(20),
@@ -2415,6 +2540,7 @@ const planBody = z.object({
   followerReach: z.number().int().min(1).max(10_000_000).nullable().optional(),
   hideOtherShops: z.boolean(),
   ownerTools: z.boolean().optional(),
+  channelPosts: z.boolean().optional(),
   active: z.boolean(),
   sort: z.number().int().min(0).max(1000),
 });

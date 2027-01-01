@@ -111,6 +111,8 @@ async function usedKeys(folder: Folder, keys: string[], legacy: Set<string>) {
                         where s.id = split_part(k, '/', 2)::int and s.logo_url = k)
              or exists (select 1 from shop_posts sp
                         where sp.shop_id = split_part(k, '/', 2)::int and sp.photo_key = k)
+             or exists (select 1 from channel_posts cp
+                        where cp.shop_id = split_part(k, '/', 2)::int and cp.photo_key = k)
              or exists (select 1 from ads a where a.picture_key = k)
              or exists (select 1 from shop_pages sp
                         where sp.shop_id = split_part(k, '/', 2)::int

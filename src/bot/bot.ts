@@ -10,6 +10,14 @@ import { log } from "../lib/logger";
 import { both, pick, type Lang, type Say } from "../lib/say";
 import { normalizeEtPhone } from "../lib/text";
 import { keepFromBot, letEndFromBot } from "../services/alerts";
+import {
+  botMembership,
+  chatMoved,
+  decideFromBot,
+  groupStart,
+  rightsOf,
+  welcomeJoiner,
+} from "../services/channels";
 import { muteFromBot } from "../services/follows";
 import { languagesOf } from "../services/queue";
 import { changeStatus } from "../services/orders";
@@ -23,6 +31,7 @@ import { setCanMessage, setVerifiedPhone, upsertTelegramUser } from "../services
  *   /start                 opens the Mini App; the person can now get messages
  *   a shared contact       the buyer's checked phone (only their own number counts)
  *   Confirm / Call buyer   buttons in the shop's new-order alert (staff only, checked per press)
+ *   a shop's own channel   being added, its rights, join requests, "Post this?" (services/channels.ts)
  *   blocking the bot       marks the person unreachable
  * Sending is done by the job runner from the outbox, never directly from here.
  */
@@ -35,6 +44,16 @@ const START = both(
 const OPEN_YENE_STORE = both("Open Yene Store", "የኔ ስቶርን ክፈት");
 const NOT_AVAILABLE = both("Not available.", "አይገኝም።");
 const WENT_WRONG = both("Something went wrong. Try from the app.", "የሆነ ችግር ተፈጥሯል። ከመተግበሪያው ይሞክሩ።");
+
+/** Whether someone runs this group. The list of admins works for a plain member bot too. */
+async function runs(api: Api, chatId: number, userId: number): Promise<boolean> {
+  try {
+    return (await api.getChatAdministrators(chatId)).some((m) => m.user.id === userId);
+  } catch (err) {
+    log.warn("group admins not read", { err });
+    return false;
+  }
+}
 
 /**
  * The bot answers each person in their own language (users.language, lib/say.ts): one lookup per
@@ -68,8 +87,8 @@ export function createBot(token = env.TELEGRAM_BOT_TOKEN) {
   // Requests give up after 15 s, well inside the runner's 60 s lease (see src/jobs/runner.ts).
   const bot = new Bot(token, { client: { timeoutSeconds: 15 } });
 
-  bot.command("start", async (ctx) => {
-    if (ctx.chat.type !== "private" || !ctx.from) return;
+  bot.command("start", async (ctx, next) => {
+    if (ctx.chat.type !== "private" || !ctx.from) return next();
     await upsertTelegramUser(ctx.from);
     await setCanMessage(ctx.from.id, true);
     const lang = await langFor(ctx.from.id);
@@ -248,8 +267,66 @@ export function createBot(token = env.TELEGRAM_BOT_TOKEN) {
 
   bot.callbackQuery("noop", (ctx) => ctx.answerCallbackQuery());
 
+  // ── A shop's own channels and groups (services/channels.ts) ──
+
+  // "/start c<token>" in a group: sent by Telegram when the bot was added with a Connect link.
+  bot.command("start", async (ctx) => {
+    const token = /^c([A-Za-z0-9]{20})$/.exec(ctx.match)?.[1];
+    if (!token || (ctx.chat.type !== "group" && ctx.chat.type !== "supergroup")) return;
+    const chatId = ctx.chat.id;
+    try {
+      await groupStart(
+        ctx.chat,
+        token,
+        {
+          id: ctx.senderChat ? null : (ctx.from?.id ?? null),
+          isAdmin: async () => ctx.from !== undefined && runs(ctx.api, chatId, ctx.from.id),
+        },
+        async () => rightsOf("group", await ctx.api.getChatMember(chatId, ctx.me.id)),
+      );
+    } catch (err) {
+      log.error("group connect failed", { err });
+    }
+  });
+
+  bot.on("message:migrate_to_chat_id", (ctx) => chatMoved(ctx.chat.id, ctx.message.migrate_to_chat_id));
+
+  bot.on("chat_join_request", async (ctx) => {
+    const r = ctx.chatJoinRequest;
+    await welcomeJoiner(r.chat.id, r.from.id, r.user_chat_id, r.from.language_code);
+  });
+
+  // The owner's answer to "Post this in your channel?".
+  bot.callbackQuery(/^cp:(\d{1,9}):([yn])$/, async (ctx) => {
+    const lang = await langFor(ctx.from.id);
+    try {
+      const done = await decideFromBot(ctx.from.id, Number(ctx.match![1]), ctx.match![2] === "y");
+      const text =
+        done === "queued"
+          ? both("It will be posted ✓", "ይለጠፋል ✓")
+          : done === "skipped"
+            ? both("Not posted", "አልተለጠፈም")
+            : both("This was already answered, or it is too late.", "ይህ አስቀድሞ ተመልሷል፣ ወይም ጊዜው አልፏል።");
+      await ctx.answerCallbackQuery({ text: pick(text, lang) });
+      await ctx.editMessageReplyMarkup({
+        reply_markup: new InlineKeyboard().text(pick(done ? text : both("Answered", "ተመልሷል"), lang), "noop"),
+      });
+    } catch (err) {
+      const said = err instanceof ApiError ? errorIn(lang, err.message) : pick(WENT_WRONG, lang);
+      if (!(err instanceof ApiError)) log.error("channel post button failed", { err });
+      await ctx.answerCallbackQuery({ text: said, show_alert: true });
+    }
+  });
+
   bot.on("my_chat_member", async (ctx) => {
-    if (ctx.chat.type !== "private") return;
+    if (ctx.chat.type !== "private") {
+      const { chat, from } = ctx;
+      const id = await botMembership(chat, from.id, ctx.myChatMember.new_chat_member, () =>
+        runs(ctx.api, chat.id, from.id),
+      );
+      if (id !== null) log.info("channel connected or changed", { channelId: id });
+      return;
+    }
     const status = ctx.myChatMember.new_chat_member.status;
     await setCanMessage(ctx.from.id, status !== "kicked");
   });

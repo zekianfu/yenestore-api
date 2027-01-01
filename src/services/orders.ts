@@ -22,6 +22,7 @@ import { both } from "../lib/say";
 import { maskPhone } from "../lib/text";
 import { keepOrderCosts, moneySettings } from "./money";
 import { deliveryFee } from "./manage-delivery";
+import { postBehindOrder } from "./channels";
 import { useDiscount } from "./discounts";
 import * as msg from "./messages";
 import { cancelJobs, queueMessage, scheduleJob } from "./queue";
@@ -408,6 +409,7 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
           stockState: "held",
           holdExpiresAt: minutes(RULES.holdMinutes),
           clientKey: input.clientKey ?? null,
+          channelPostId: await postBehindOrder(tx, shopId, buyer.id),
         })
         .returning();
       await tx

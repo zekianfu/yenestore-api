@@ -21,6 +21,8 @@ import { both, etbAm, type Both, type Lang, type Say } from "../lib/say";
 import { shopLink } from "../lib/start-param";
 import { cutText } from "../lib/text";
 import { getBilling } from "./billing";
+import { noteFollow, postOwn } from "./channels";
+import { followerGift } from "./discounts";
 import { inLanguage, languagesOf, type OutgoingMessage } from "./queue";
 import { resolveShop, resolveVisibleShop, type Shop } from "./shops";
 import { keyBelongsTo, mediaUrl, objectExists } from "./storage";
@@ -85,7 +87,11 @@ export async function followState(userId: number, code: string) {
     .set({ seenAt: sql`now()` })
     .where(and(eq(shopFollows.shopId, shopId), eq(shopFollows.userId, userId)))
     .returning();
-  return stateView(row, await followerCount(shopId), await onTeam(shopId, userId));
+  return {
+    ...stateView(row, await followerCount(shopId), await onTeam(shopId, userId)),
+    /** A discount code the shop gives its followers, while this one can still use it. */
+    gift: row ? await followerGift(shopId, userId) : null,
+  };
 }
 
 export async function follow(userId: number, code: string) {
@@ -94,10 +100,12 @@ export async function follow(userId: number, code: string) {
   if (await onTeam(shopId, userId))
     throw new ApiError(403, "forbidden", "You can't follow a shop you work at.");
   await db.transaction(async (tx) => {
-    await tx
+    const made = await tx
       .insert(shopFollows)
       .values({ shopId, userId, seenAt: sql`now()`, newsSentAt: sql`now()` })
-      .onConflictDoNothing({ target: [shopFollows.shopId, shopFollows.userId] });
+      .onConflictDoNothing({ target: [shopFollows.shopId, shopFollows.userId] })
+      .returning({ id: shopFollows.id });
+    if (made.length) await noteFollow(tx, shopId, userId);
     // So the sweep can tell when this shop opens again after a break.
     await tx
       .insert(shopFollowState)
@@ -123,7 +131,7 @@ export async function unfollow(userId: number, code: string) {
   await db.delete(shopFollows).where(and(eq(shopFollows.shopId, shopId), eq(shopFollows.userId, userId)));
   await dropWaiting(shopId, userId);
   if (shop.status !== "open" && shop.status !== "paused")
-    return { followers: 0, canFollow: false, following: false, prefs: null, mutedUntil: null };
+    return { followers: 0, canFollow: false, following: false, prefs: null, mutedUntil: null, gift: null };
   return followState(userId, code);
 }
 
@@ -241,14 +249,21 @@ export async function ownerFollowers(shop: Shop, shopId: ShopId) {
 
 const POST_MAX = 500;
 
-/** The owner's post: once a day, to the followers the plan reaches, at once. */
+/**
+ * The owner's post: once a day, to the followers the plan reaches, at once. It can go to the
+ * shop's channels and groups too, or only there (`followers: false`), which isn't once a day.
+ */
 export async function postToFollowers(
   shop: Shop,
   shopId: ShopId,
   actorId: number,
-  input: { text: string; photo?: string | null },
+  input: { text: string; photo?: string | null; followers?: boolean; channels?: number[] },
 ) {
-  await requireOn("follows");
+  const toFollowers = input.followers !== false;
+  const channels = input.channels ?? [];
+  if (!toFollowers && channels.length === 0)
+    throw new ApiError(422, "validation_failed", "Choose where to send it.");
+  if (toFollowers) await requireOn("follows");
   if (shop.status !== "open" && shop.status !== "paused")
     throw new ApiError(409, "conflict", "Your shop isn't open, so it can't post.");
   const text = input.text
@@ -262,6 +277,8 @@ export async function postToFollowers(
     throw new ApiError(422, "validation_failed", "Upload the photo again.", { photo: "Invalid" });
   const day = addisDay();
   return db.transaction(async (tx) => {
+    const posted = await postOwn(tx, shopId, actorId, channels, text, photo);
+    if (!toFollowers) return { reached: 0, channels: posted };
     const [post] = await tx
       .insert(shopPosts)
       .values({ shopId, authorId: actorId, day, text, photoKey: photo })
@@ -287,7 +304,7 @@ export async function postToFollowers(
       target: `post:${post.id}`,
       data: { reached: sent },
     });
-    return { reached: sent };
+    return { reached: sent, channels: posted };
   });
 }
 

@@ -18,7 +18,7 @@ async function main() {
       throw new Error("TELEGRAM_WEBHOOK_SECRET must be at least 32 characters");
     await api.setWebhook(`${env.PUBLIC_API_URL.replace(/\/$/, "")}/telegram/webhook`, {
       secret_token: env.TELEGRAM_WEBHOOK_SECRET,
-      allowed_updates: ["message", "callback_query", "my_chat_member"],
+      allowed_updates: ["message", "callback_query", "my_chat_member", "chat_join_request"],
       drop_pending_updates: false,
       max_connections: 40,
     });

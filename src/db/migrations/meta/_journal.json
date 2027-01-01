@@ -288,6 +288,13 @@
       "when": 1798797524378,
       "tag": "0040_saved_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1798803867914,
+      "tag": "0041_channel_posts",
+      "breakpoints": true
     }
   ]
 }

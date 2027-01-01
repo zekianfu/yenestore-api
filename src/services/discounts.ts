@@ -5,7 +5,7 @@
  */
 import { and, desc, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
 import { db, type Conn, type Tx } from "../db";
-import { auditLog, discountCodes, orders } from "../db/schema";
+import { auditLog, discountCodes, orders, shopFollows } from "../db/schema";
 import { inShop, type ShopId } from "../db/scope";
 import { isUniqueViolation } from "../lib/db-errors";
 import { ApiError } from "../lib/errors";
@@ -26,7 +26,7 @@ export function discountOf(c: Pick<Code, "percent" | "amountSantim">, subtotalSa
 
 const usedBy = (
   shopId: ShopId,
-  codeId: number,
+  codeId: number | ReturnType<typeof sql>,
   buyerId?: number,
 ) => sql<number>`(select count(*)::int from ${orders} o
   where o.shop_id = ${shopId} and o.discount_id = ${codeId} and o.status <> 'cancelled'
@@ -65,6 +65,10 @@ export async function useDiscount(
   const [c] = await (lock ? query.for("update") : query);
   // On the order's own connection: asking for a second one while holding this could use up the pool.
   if (!c || !(await planAllowsTools(shopId, conn))) throw gone();
+  if (c.followersOnly && !(await follows(conn, shopId, buyerId)))
+    throw new ApiError(422, "validation_failed", "This discount code is for people who follow the shop.", {
+      discountCode: "Follow",
+    });
   if (c.endsAt && c.endsAt.getTime() <= Date.now())
     throw new ApiError(422, "validation_failed", "This discount code has ended.", { discountCode: "Ended" });
   if (subtotalSantim < c.minSantim)
@@ -89,6 +93,132 @@ export async function useDiscount(
     minSantim: c.minSantim,
     discountSantim: discountOf(c, subtotalSantim),
   };
+}
+
+const follows = async (conn: Conn, shopId: ShopId, userId: number) => {
+  const [f] = await conn
+    .select({ id: shopFollows.id })
+    .from(shopFollows)
+    .where(inShop(shopFollows.shopId, shopId, eq(shopFollows.userId, userId)));
+  return f !== undefined;
+};
+
+/** The gift a follower can still use: the newest working code for followers, or none. */
+export async function followerGift(shopId: ShopId, userId: number) {
+  const rows = await db
+    .select()
+    .from(discountCodes)
+    .where(
+      inShop(
+        discountCodes.shopId,
+        shopId,
+        eq(discountCodes.followersOnly, true),
+        eq(discountCodes.active, true),
+        isNull(discountCodes.removedAt),
+        or(isNull(discountCodes.endsAt), gt(discountCodes.endsAt, sql`now()`)),
+        sql`(${discountCodes.maxUses} is null or ${usedBy(shopId, sql`"discount_codes"."id"`)} < ${discountCodes.maxUses})`,
+        sql`(not ${discountCodes.oncePerBuyer} or ${usedBy(shopId, sql`"discount_codes"."id"`, userId)} = 0)`,
+      ),
+    )
+    .orderBy(desc(discountCodes.id))
+    .limit(1);
+  const c = rows[0];
+  if (!c || !(await planAllowsTools(shopId))) return null;
+  return { code: c.code, percent: c.percent, amountSantim: c.amountSantim, minSantim: c.minSantim };
+}
+
+const GIFT_CODE = "^FOLLOW[0-9]{1,2}(X[0-9]+)?$";
+
+/** The gift a "Follow us" post gives now, if any. */
+export async function followGift(shopId: ShopId): Promise<{ code: string; percent: number } | null> {
+  const [c] = await db
+    .select({ code: discountCodes.code, percent: discountCodes.percent })
+    .from(discountCodes)
+    .where(
+      inShop(
+        discountCodes.shopId,
+        shopId,
+        eq(discountCodes.followersOnly, true),
+        eq(discountCodes.active, true),
+        isNull(discountCodes.removedAt),
+        sql`${discountCodes.code} ~ ${GIFT_CODE}`,
+      ),
+    )
+    .orderBy(desc(discountCodes.id))
+    .limit(1);
+  return c?.percent ? { code: c.code, percent: c.percent } : null;
+}
+
+/** The code behind "Follow us and get 10% off": made once, used again by the next post. */
+export async function ensureFollowerCode(
+  tx: Tx,
+  shopId: ShopId,
+  actorId: number,
+  percent: number,
+): Promise<number> {
+  await needTools(shopId, tx);
+  if (!Number.isInteger(percent) || percent < 1 || percent > 90)
+    throw new ApiError(422, "validation_failed", "Choose 1 to 90 percent.", { giftPercent: "Invalid" });
+  // One at a time per shop, so two posts at once don't both make it.
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"yenestore:gift:" + shopId}))`);
+  const mine = await tx
+    .select()
+    .from(discountCodes)
+    .where(inShop(discountCodes.shopId, shopId, isNull(discountCodes.removedAt)));
+  const same = mine.find(
+    (c) =>
+      c.followersOnly &&
+      c.percent === percent &&
+      c.minSantim === 0 &&
+      c.maxUses === null &&
+      c.endsAt === null &&
+      c.oncePerBuyer,
+  );
+  // One gift at a time: an older one with another percent stops (the app says so first). Codes the
+  // owner made for followers themselves are left alone.
+  const stopped = await tx
+    .update(discountCodes)
+    .set({ active: false })
+    .where(
+      inShop(
+        discountCodes.shopId,
+        shopId,
+        eq(discountCodes.followersOnly, true),
+        eq(discountCodes.active, true),
+        sql`${discountCodes.code} ~ ${GIFT_CODE}`,
+        same ? ne(discountCodes.id, same.id) : undefined,
+      ),
+    )
+    .returning({ id: discountCodes.id, code: discountCodes.code });
+  for (const c of stopped)
+    await tx.insert(auditLog).values({
+      shopId,
+      actorUserId: actorId,
+      action: "discount.switch",
+      target: `discount:${c.id}`,
+      data: { code: c.code, active: false },
+    });
+  if (same) {
+    await tx.update(discountCodes).set({ active: true }).where(eq(discountCodes.id, same.id));
+    return same.id;
+  }
+  if (mine.length >= MAX_CODES)
+    throw new ApiError(409, "conflict", "That's the most codes a shop can have. Remove an old one first.");
+  const taken = new Set(mine.map((c) => c.code));
+  let code = `FOLLOW${percent}`;
+  for (let n = 2; taken.has(code); n++) code = `FOLLOW${percent}X${n}`;
+  const [made] = await tx
+    .insert(discountCodes)
+    .values({ shopId, code, percent, followersOnly: true, oncePerBuyer: true, createdBy: actorId })
+    .returning({ id: discountCodes.id });
+  await tx.insert(auditLog).values({
+    shopId,
+    actorUserId: actorId,
+    action: "discount.add",
+    target: `discount:${made!.id}`,
+    data: { code, percent, followersOnly: true },
+  });
+  return made!.id;
 }
 
 /** Whether a buyer could use any code here now, so checkout only then shows a place to type one. */
@@ -122,6 +252,7 @@ export async function listDiscounts(shopId: ShopId) {
       endsAt: discountCodes.endsAt,
       maxUses: discountCodes.maxUses,
       oncePerBuyer: discountCodes.oncePerBuyer,
+      followersOnly: discountCodes.followersOnly,
       active: discountCodes.active,
       uses: sql<number>`(select count(*)::int from ${orders} o
         where o.shop_id = "discount_codes"."shop_id" and o.discount_id = "discount_codes"."id"
@@ -152,10 +283,11 @@ export interface CodeInput {
   endsAt: Date | null;
   maxUses: number | null;
   oncePerBuyer: boolean;
+  followersOnly?: boolean;
 }
 
-async function needTools(shopId: ShopId) {
-  if (!(await planAllowsTools(shopId)))
+async function needTools(shopId: ShopId, conn: Conn = db) {
+  if (!(await planAllowsTools(shopId, conn)))
     throw new ApiError(409, "plan_limit", "Discount codes come with a bigger plan.");
 }
 

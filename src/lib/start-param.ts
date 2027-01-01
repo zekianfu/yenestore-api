@@ -12,7 +12,8 @@
  *   manage_bole-mobile_verify  its verified badge page (from a badge message)
  *   manage_bole-mobile_ads   its ads (Promote and My ads, from an ad message)
  *   manage_bole-mobile_requests  its buyer requests (cars, rentals, houses; from a request message)
- *   manage_bole-mobile_money | _day | _messages | _page  its money, closing the day, the summaries, its page editor
+ *   manage_bole-mobile_money | _day | _messages | _page | _channels  its money, closing the day, the summaries, its page editor, its channels
+ *   bole-mobile_c12 | bole-mobile_p8K3fQ_c12  the same shop or product, from the button of channel post 12
  *   admin_r12               one shop request (from the staff alert)
  *   admin_p12               one payment to check (paywall staff alert)
  *   admin_a12               one ad to check (ads staff alert)
@@ -26,14 +27,24 @@
  */
 export type Entry =
   | { kind: "home" }
-  | { kind: "shop"; code: string }
-  | { kind: "product"; code: string; productId: string }
+  | { kind: "shop"; code: string; post?: number }
+  | { kind: "product"; code: string; productId: string; post?: number }
   | { kind: "order"; code: string; orderId: string }
   | {
       kind: "manage";
       code?: string;
       orderNumber?: number;
-      page?: "team" | "billing" | "verify" | "ads" | "requests" | "money" | "day" | "messages" | "page";
+      page?:
+        | "team"
+        | "billing"
+        | "verify"
+        | "ads"
+        | "requests"
+        | "money"
+        | "day"
+        | "messages"
+        | "page"
+        | "channels";
     }
   | { kind: "apply" }
   | { kind: "admin"; requestId?: number; paymentId?: number; adId?: number }
@@ -126,19 +137,24 @@ export function parseStartParam(raw: string | undefined): Entry {
     if (parts[2] === "requests") return { kind: "manage", code, page: "requests" };
     if (parts[2] === "money") return { kind: "manage", code, page: "money" };
     if (parts[2] === "page") return { kind: "manage", code, page: "page" };
+    if (parts[2] === "channels") return { kind: "manage", code, page: "channels" };
     if (parts[2] === "day") return { kind: "manage", code, page: "day" };
     if (parts[2] === "messages") return { kind: "manage", code, page: "messages" };
     const m = /^o([1-9]\d{0,8})$/.exec(parts[2]!);
     return m ? { kind: "manage", code, orderNumber: Number(m[1]) } : { kind: "unknown" };
   }
 
+  // A channel post's button (services/channels.ts) adds which post it was, at the end.
+  const from = parts.length > 1 ? /^c([1-9]\d{0,8})$/.exec(parts[parts.length - 1]!) : null;
+  const post = from ? { post: Number(from[1]) } : {};
+  if (from) parts.pop();
   const [code, rest] = parts;
   // Old codes stay valid forever, so only the format is checked here, not the reserved list.
   if (!code || !SHOP_CODE_RE.test(code) || parts.length > 2) return { kind: "unknown" };
-  if (rest === undefined) return { kind: "shop", code };
+  if (rest === undefined) return { kind: "shop", code, ...post };
   const product = /^p([A-Za-z0-9]{6})$/.exec(rest);
-  if (product) return { kind: "product", code, productId: product[1]! };
-  const order = /^o([A-Za-z0-9]{10})$/.exec(rest);
+  if (product) return { kind: "product", code, productId: product[1]!, ...post };
+  const order = from ? null : /^o([A-Za-z0-9]{10})$/.exec(rest);
   if (order) return { kind: "order", code, orderId: order[1]! };
   return { kind: "unknown" };
 }
@@ -177,6 +193,13 @@ export function orderLink(bot: string, code: string, orderPublicId: string): str
 }
 export function manageLink(bot: string, code: string): string {
   return `https://t.me/${bot}?startapp=manage_${code}`;
+}
+export function manageChannelsLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_channels`;
+}
+/** The same shop or product link, saying which channel post it was tapped in. */
+export function fromPost(link: string, postId: number): string {
+  return `${link}_c${postId}`;
 }
 export function manageTeamLink(bot: string, code: string): string {
   return `https://t.me/${bot}?startapp=manage_${code}_team`;

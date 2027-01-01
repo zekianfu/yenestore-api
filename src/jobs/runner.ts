@@ -11,6 +11,7 @@ import { log } from "../lib/logger";
 import { pick } from "../lib/say";
 import { cleanup } from "./cleanup";
 import { alertSweep } from "../services/alerts";
+import { ChannelStopped, channelSweep, deliverChannel } from "../services/channels";
 import { followSweep } from "../services/follows";
 import { verifySweep } from "../services/verify";
 import { billingSweep } from "../services/billing";
@@ -59,8 +60,14 @@ const isFollow = (key: string | null | undefined) => !!key && /^f[0-9]+:/.test(k
 /** At most this many follower messages go in one batch, after every order alert waiting. */
 const FOLLOW_PER_BATCH = 20;
 
-/** Order alerts and other messages first, then follower messages, then messages to all shops. */
-const lane = (key: string | null) => (isBroadcast(key) ? 2 : isFollow(key) ? 1 : 0);
+/** Posts in the shops' own channels, and changes to them, carry "chan:…" and have a small lane too. */
+const isChannelPost = (key: string | null | undefined) => !!key && key.startsWith("chan:");
+const CHANNEL_PER_BATCH = 5;
+/** A channel post can be two requests (picture refused, then words): longer than the normal lease. */
+const CHANNEL_LEASE_SECONDS = 180;
+
+/** Order alerts and other messages first, then channel posts, follower messages, messages to all shops. */
+const lane = (key: string | null) => (isBroadcast(key) ? 3 : isFollow(key) ? 2 : isChannelPost(key) ? 1 : 0);
 
 async function claimOutbox(limit: number): Promise<OutboxRow[]> {
   // Order alerts and other messages are claimed first; messages to all shops only fill a few
@@ -71,19 +78,23 @@ async function claimOutbox(limit: number): Promise<OutboxRow[]> {
   const rows = await db.execute<Record<string, unknown>>(sql`
     with normal as (
       select id from ${outbox} where ${due}
-        and (dedupe_key is null or (dedupe_key not like 'bc%' and dedupe_key !~ '^f[0-9]+:'))
+        and (dedupe_key is null or (dedupe_key not like 'bc%' and dedupe_key !~ '^f[0-9]+:' and dedupe_key not like 'chan:%'))
       order by id limit ${limit} for update skip locked
     ),
     mass as (
       select id from ${outbox} where ${due} and dedupe_key like 'bc%'
       order by id limit ${BROADCAST_PER_BATCH} for update skip locked
     ),
+    channels as (
+      select id from ${outbox} where ${due} and dedupe_key like 'chan:%'
+      order by id limit ${CHANNEL_PER_BATCH} for update skip locked
+    ),
     followers as (
       select id from ${outbox} where ${due} and dedupe_key ~ '^f[0-9]+:'
       order by id limit ${FOLLOW_PER_BATCH} for update skip locked
     )
     update ${outbox} set locked_until = now() + make_interval(secs => ${LEASE_SECONDS}), attempts = attempts + 1
-    where id in (select id from normal union all select id from mass union all select id from followers)
+    where id in (select id from normal union all select id from mass union all select id from followers union all select id from channels)
     returning id, chat_id, method, payload, attempts, dedupe_key`);
   return rows
     .map((r) => ({
@@ -169,7 +180,16 @@ export async function sendOutbox(api: Api | null, limit = 20): Promise<number> {
     const wait = (lastSentTo.get(row.chatId) ?? 0) + 1000 - Date.now();
     if (wait > 0) await sleep(wait);
     try {
-      if (!api || !telegramOnline) {
+      if (row.method.startsWith("channel")) {
+        await db
+          .update(outbox)
+          .set({ lockedUntil: sql`now() + make_interval(secs => ${CHANNEL_LEASE_SECONDS})` })
+          .where(eq(outbox.id, row.id));
+        await deliverChannel(api && telegramOnline ? api : null, {
+          ...row,
+          lastTry: row.attempts >= MAX_ATTEMPTS,
+        });
+      } else if (!api || !telegramOnline) {
         log.info("bot message (offline, not sent)", {
           chatId: row.chatId,
           method: row.method,
@@ -253,6 +273,14 @@ export async function sendReport(
 }
 
 async function failOutbox(row: OutboxRow, err: unknown) {
+  // A channel post that can't or needn't go any more (services/channels.ts): nothing to retry.
+  if (err instanceof ChannelStopped) {
+    await db
+      .update(outbox)
+      .set({ status: "dead", attempts: 1, lockedUntil: null, lastError: err.message })
+      .where(and(eq(outbox.id, row.id), eq(outbox.status, "pending")));
+    return;
+  }
   const tg = err instanceof GrammyError ? err : null;
   const error = (tg ? `${tg.error_code} ${tg.description}` : errorWords(err) || "unknown error").slice(
     0,
@@ -473,6 +501,8 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
   let lastWatch = 0;
   let lastFollow = 0;
   let following: Promise<void> | null = null;
+  let posting: Promise<void> | null = null;
+  let lastChannels = 0;
   let verifying: Promise<void> | null = null;
   let lastVerify = 0;
   let lastBackup = 0;
@@ -595,6 +625,20 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
             following = null;
           });
       }
+      // The shops' own channels and groups: what they post by themselves (one copy at a time).
+      if (!stopped && !posting && Date.now() - lastChannels > 2 * 60_000) {
+        lastChannels = Date.now();
+        posting = channelSweep(telegramOnline ? api : null, () => stopped)
+          .then(
+            (r) => {
+              if (r && (r.made || r.changed)) log.info("channel sweep", r);
+            },
+            (err: unknown) => log.warn("channel sweep failed", { err }),
+          )
+          .finally(() => {
+            posting = null;
+          });
+      }
       // Verified badge: the monthly check, from 09:00 Addis time on the 1st (shops locked one at a time).
       if (!stopped && !verifying && Date.now() - lastVerify > 10 * 60_000) {
         lastVerify = Date.now();
@@ -643,6 +687,7 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
     await resuming;
     await overdue;
     await following;
+    await posting;
     await verifying;
   };
 }

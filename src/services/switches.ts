@@ -39,6 +39,7 @@ export const SWITCHES = [
   "verified",
   "ads",
   "foryou",
+  "channels",
 ] as const;
 export type SwitchKey = (typeof SWITCHES)[number];
 
@@ -82,6 +83,7 @@ const OFF_MESSAGE: Record<SwitchKey, string> = {
   follows: "Following shops is paused for now. The shops you follow are kept.",
   verified: "The verified badge is paused for now.",
   ads: "Ads are paused for now. Ads already running get back the days they miss.",
+  channels: "Posting in channels and groups is paused for now. They stay connected.",
   foryou: "For you is paused for now. Popular items are shown instead.",
 };
 

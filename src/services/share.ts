@@ -234,10 +234,11 @@ async function oneAtATime<T>(work: () => Promise<T>): Promise<T | null> {
 /** Conversions under way, so two fetches of one photo at once share a single conversion. */
 const converting = new Map<string, Promise<Buffer | null>>();
 
-async function toJpeg(input: Buffer): Promise<Buffer | null> {
+async function toJpeg(input: Buffer, grey: boolean): Promise<Buffer | null> {
   try {
     return await sharp(input, { limitInputPixels: 24_000_000 })
       .rotate()
+      .greyscale(grey)
       .resize({ width: 1000, height: 1000, fit: "inside", withoutEnlargement: true })
       .flatten({ background: "#ffffff" })
       .jpeg({ quality: 82, mozjpeg: true })
@@ -247,16 +248,21 @@ async function toJpeg(input: Buffer): Promise<Buffer | null> {
   }
 }
 
-/** The JPEG of one stored photo: kept copy, or converted now. Null if it can't be had. */
-async function jpegOf(key: string, address: string): Promise<Buffer | null> {
+/**
+ * The JPEG of one stored photo: kept copy, or converted now. Null if it can't be had.
+ * `address` is who asks (limited); null is the server itself, for a channel post (channels.ts),
+ * which sends the picture itself so it never depends on the shop being open when Telegram looks.
+ */
+export async function jpegOf(photo: string, address: string | null, grey = false): Promise<Buffer | null> {
+  const key = grey ? `grey:${photo}` : photo;
   const hit = kept(key);
   if (hit) return hit;
   const under = converting.get(key);
   if (under) return under;
-  if (!rateLimit(`share-img:${address}`, { limit: 60, windowMs: 60_000 }).ok) return null;
+  if (address !== null && !rateLimit(`share-img:${address}`, { limit: 60, windowMs: 60_000 }).ok) return null;
   const job = oneAtATime(async () => {
-    const raw = await readPublicImage(key);
-    return raw ? toJpeg(raw) : null;
+    const raw = await readPublicImage(photo);
+    return raw ? toJpeg(raw, grey) : null;
   })
     .then((jpeg) => {
       if (jpeg) keep(key, jpeg);

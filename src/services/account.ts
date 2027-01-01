@@ -30,6 +30,8 @@ import {
   outbox,
   payments,
   platformStaff,
+  channelConnects,
+  channelVisits,
   shopFollows,
   shopMembers,
   shops,
@@ -222,6 +224,8 @@ export async function deleteAccount(userId: number): Promise<void> {
     await tx.delete(computerLogins).where(eq(computerLogins.userId, userId));
     await tx.delete(itemAlerts).where(eq(itemAlerts.userId, userId));
     await tx.delete(shopFollows).where(eq(shopFollows.userId, userId));
+    await tx.delete(channelVisits).where(eq(channelVisits.userId, userId));
+    await tx.delete(channelConnects).where(eq(channelConnects.userId, userId));
     await tx.delete(adSeen).where(eq(adSeen.userId, userId));
     await tx.delete(adTaps).where(eq(adTaps.userId, userId));
     await tx.delete(interestEvents).where(eq(interestEvents.userId, userId));

@@ -65,6 +65,7 @@ const KINDS: Array<[RegExp, string]> = [
   [/^shop\d+:(opened|kit)(:|$)/, "share_kit"],
   [/^shop\d+:(gift|billoff):/, "plan"],
   [/^shop\d+:/, "shop"],
+  [/^chan\d*:/, "channel"],
   [/^staff-join:/, "staff"],
   [/^verify\d+:/, "badge"],
   [/^ad\d+:staff:/, "ad_staff"],

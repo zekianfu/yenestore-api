@@ -95,6 +95,7 @@ describe("feature switches", () => {
       "verified",
       "ads",
       "foryou",
+      "channels",
     ]);
     expect(list.switches.filter((x) => !x.key.startsWith("signup_")).every((x) => x.on)).toBe(true);
     expect(list.switches.filter((x) => x.key.startsWith("signup_")).every((x) => !x.on)).toBe(true);

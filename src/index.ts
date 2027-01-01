@@ -23,7 +23,7 @@ if (env.BOT_MODE === "webhook") {
 } else if (env.BOT_MODE === "polling" && telegramOnline) {
   // Local phone tests only: one process may poll a bot at a time.
   void bot.start({
-    allowed_updates: ["message", "callback_query", "my_chat_member"],
+    allowed_updates: ["message", "callback_query", "my_chat_member", "chat_join_request"],
     drop_pending_updates: false,
   });
   log.info("bot polling for updates");

@@ -44,6 +44,8 @@ export interface BillingSettings {
   graceDays: number;
   /** How many followers a shop's messages reach while it has no plan (free months); null = all. */
   freeFollowerReach: number | null;
+  /** Posting in the shop's own channels and groups is free for every shop, whatever its plan. */
+  channelsFree: boolean;
   payTo: PayTo;
 }
 
@@ -63,6 +65,7 @@ export const BILLING_DEFAULTS: BillingSettings = {
   freeMonths: 1,
   graceDays: 3,
   freeFollowerReach: null,
+  channelsFree: false,
   payTo: NO_PAY_TO,
 };
 /** The most a follower limit can be: far above any real shop. */
@@ -89,6 +92,7 @@ function parse(raw: unknown): BillingSettings {
       (v.freeFollowerReach as number) <= MAX_FOLLOWER_REACH
         ? (v.freeFollowerReach as number)
         : null,
+    channelsFree: v.channelsFree === true,
     payTo: {
       telebirrNumber: str(p.telebirrNumber, 20),
       telebirrName: str(p.telebirrName, 60),
@@ -118,6 +122,7 @@ export interface BillingPatch {
   freeMonths?: number;
   graceDays?: number;
   freeFollowerReach?: number | null;
+  channelsFree?: boolean;
   payTo?: Partial<Record<keyof PayTo, string | null>>;
 }
 
@@ -161,6 +166,7 @@ export async function setBilling(actorId: number, patch: BillingPatch) {
         });
       next.freeFollowerReach = r;
     }
+    if (patch.channelsFree !== undefined) next.channelsFree = patch.channelsFree;
     if (patch.payTo) {
       const limits: Record<keyof PayTo, number> = {
         telebirrNumber: 20,
@@ -266,6 +272,7 @@ export async function setBilling(actorId: number, patch: BillingPatch) {
         freeMonths: next.freeMonths,
         graceDays: next.graceDays,
         freeFollowerReach: next.freeFollowerReach,
+        channelsFree: next.channelsFree,
         methods: payMethods(next),
         ...(reopened.length ? { reopenedShops: reopened.length } : {}),
       },
@@ -297,6 +304,8 @@ export interface PlanInput {
   hideOtherShops: boolean;
   /** Left out by an older app: the plan keeps what it had. */
   ownerTools?: boolean;
+  /** Left out by an older app: the plan keeps what it had. */
+  channelPosts?: boolean;
   active: boolean;
   sort: number;
 }
@@ -355,6 +364,7 @@ export async function savePlan(actorId: number, id: number | null, raw: PlanInpu
           ...p,
           followerReach: p.followerReach === undefined ? cur.followerReach : p.followerReach,
           ownerTools: p.ownerTools ?? cur.ownerTools,
+          channelPosts: p.channelPosts ?? cur.channelPosts,
           updatedAt: sql`now()`,
         })
         .where(eq(plans.id, id))
@@ -448,6 +458,7 @@ export async function planLimits(shopId: ShopId, conn: Conn = db) {
       maxTeam: plans.maxTeam,
       hideOtherShops: plans.hideOtherShops,
       ownerTools: plans.ownerTools,
+      channelPosts: plans.channelPosts,
       name: plans.name,
     })
     .from(shops)
@@ -459,6 +470,12 @@ export async function planLimits(shopId: ShopId, conn: Conn = db) {
 /** Discount codes, holiday looks and the computer version: for everyone while no plan limits apply. */
 export async function planAllowsTools(shopId: ShopId, conn: Conn = db) {
   return (await planLimits(shopId, conn))?.ownerTools ?? true;
+}
+
+/** Posting in the shop's own channels and groups: a paid plan that includes it, or free for everyone. */
+export async function planAllowsChannels(shopId: ShopId, conn: Conn = db) {
+  if ((await getBilling(conn)).channelsFree) return true;
+  return (await planLimits(shopId, conn))?.channelPosts ?? true;
 }
 
 // ── Payments ─────────────────────────────────────────────────

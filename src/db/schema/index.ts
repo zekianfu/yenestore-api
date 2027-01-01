@@ -627,6 +627,8 @@ export const orders = pgTable(
     discountSantim: bigint({ mode: "number" }).notNull().default(0),
     discountId: integer(),
     discountCode: varchar({ length: 16 }),
+    /** The channel or group post the buyer came from, if any (services/channels.ts). */
+    channelPostId: integer(),
     deliveryFeeSantim: bigint({ mode: "number" }).notNull().default(0),
     totalSantim: bigint({ mode: "number" }).notNull(),
     stockState: stockState().notNull().default("held"),
@@ -644,6 +646,9 @@ export const orders = pgTable(
     clientKey: varchar({ length: 40 }),
   },
   (t) => [
+    index("orders_channel_post_idx")
+      .on(t.channelPostId)
+      .where(sql`${t.channelPostId} is not null`),
     unique("orders_shop_number_key").on(t.shopId, t.number),
     unique("orders_shop_id_key").on(t.shopId, t.id),
     foreignKey({
@@ -711,6 +716,8 @@ export const discountCodes = pgTable(
     endsAt: ts(),
     maxUses: integer(),
     oncePerBuyer: boolean().notNull().default(true),
+    /** Works only for people who follow the shop (the gift in a "Follow us" post). */
+    followersOnly: boolean().notNull().default(false),
     active: boolean().notNull().default(true),
     removedAt: ts(),
     createdBy: bigint({ mode: "number" }).notNull(),
@@ -969,6 +976,8 @@ export const plans = pgTable("plans", {
   hideOtherShops: boolean().notNull().default(false),
   /** Discount codes, holiday looks and the computer version (owner-cms). */
   ownerTools: boolean().notNull().default(true),
+  /** Posting in the shop's own Telegram channels and groups (services/channels.ts). */
+  channelPosts: boolean().notNull().default(false),
   /** Offered to owners choosing a plan. */
   active: boolean().notNull().default(true),
   sort: smallint().notNull().default(0),
@@ -1262,6 +1271,164 @@ export const verifyRequests = pgTable(
       .on(t.shopId)
       .where(sql`${t.status} = 'pending'`),
     index("verify_requests_status_id").on(t.status, t.id),
+  ],
+);
+
+// ── The shop's own Telegram channels and groups (approved design 1 Jan 2027) ──
+
+/**
+ * A Telegram channel or group the bot may post in for a shop. One chat belongs to one shop at a
+ * time. Nothing is posted by itself until the owner turns a kind on. Removed rows stay, because
+ * posts point at them. No member is ever stored: Telegram gives only their number.
+ */
+export const shopChannels = pgTable(
+  "shop_channels",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    chatId: bigint({ mode: "number" }).notNull(),
+    kind: varchar({ length: 8 }).$type<"channel" | "group">().notNull(),
+    title: varchar({ length: 255 }).notNull(),
+    members: integer(),
+    membersAt: ts(),
+    /** The language of the fixed words in its posts ("Open the item", "Sold out"). */
+    language: varchar({ length: 2 }).$type<"en" | "am">().notNull().default("en"),
+    newItems: boolean().notNull().default(false),
+    discounts: boolean().notNull().default(false),
+    reopen: boolean().notNull().default(false),
+    soldOut: boolean().notNull().default(false),
+    askFirst: boolean().notNull().default(false),
+    /** A hello from the bot to people who ask to join. */
+    welcome: boolean().notNull().default(false),
+    maxPerDay: smallint().notNull().default(2),
+    fromHour: smallint().notNull().default(8),
+    toHour: smallint().notNull().default(20),
+    /** News up to here was posted, or is from before the kind was turned on. */
+    itemsSince: ts().notNull().defaultNow(),
+    discountsSince: ts().notNull().defaultNow(),
+    /** Whether the shop was open when last looked at, to tell when it opens again. */
+    shopOpen: boolean().notNull().default(true),
+    /** What the bot may do there, as Telegram last said. */
+    canPost: boolean().notNull().default(true),
+    canPin: boolean().notNull().default(false),
+    canInvite: boolean().notNull().default(false),
+    lostAt: ts(),
+    connectedBy: bigint({ mode: "number" }).notNull(),
+    createdAt: createdAt(),
+    removedAt: ts(),
+  },
+  (t) => [
+    unique("shop_channels_shop_id_key").on(t.shopId, t.id),
+    uniqueIndex("shop_channels_chat_key")
+      .on(t.chatId)
+      .where(sql`${t.removedAt} is null`),
+    check("shop_channels_kind", sql`${t.kind} in ('channel', 'group')`),
+    check("shop_channels_language", sql`${t.language} in ('en', 'am')`),
+    check(
+      "shop_channels_limits",
+      sql`${t.maxPerDay} between 1 and 10 and ${t.fromHour} between 0 and 23 and ${t.toHour} between 1 and 24 and ${t.fromHour} < ${t.toHour}`,
+    ),
+  ],
+);
+
+/** "Connect" was tapped: the next channel or group this person adds the bot to is this shop's. */
+export const channelConnects = pgTable(
+  "channel_connects",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    userId: bigint({ mode: "number" }).notNull(),
+    kind: varchar({ length: 8 }).$type<"channel" | "group">().notNull(),
+    token: varchar({ length: 24 }).notNull().unique(),
+    expiresAt: ts().notNull(),
+    /** connected, taken (another shop has that chat), rights (the bot may not post there), limit, plan */
+    result: varchar({ length: 12 }),
+    channelId: integer(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("channel_connects_user_idx").on(t.userId, t.id)],
+);
+
+export interface ChannelPostItem {
+  productId: number;
+  publicId: string;
+  name: string;
+  /** As it was when posted: "1,200 ETB" is made from these at sending. */
+  low: number;
+  high: number;
+  was: number | null;
+  unit: string | null;
+}
+
+/** One post in one channel or group. */
+export const channelPosts = pgTable(
+  "channel_posts",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer().notNull(),
+    channelId: integer().notNull(),
+    kind: varchar({ length: 10 }).$type<"items" | "discounts" | "reopen" | "follow" | "own">().notNull(),
+    /** waiting: the owner is asked first · queued: being sent · held: the bot may not post now */
+    status: varchar({ length: 8 })
+      .$type<"waiting" | "queued" | "held" | "sent" | "skipped" | "failed">()
+      .notNull()
+      .default("queued"),
+    /** Made by the system (counts for the daily limit). */
+    auto: boolean().notNull().default(false),
+    items: jsonb().$type<ChannelPostItem[]>().notNull().default([]),
+    text: varchar({ length: 500 }),
+    photoKey: varchar({ length: 120 }),
+    /** The discount code named in a "Follow us" post. */
+    discountId: integer(),
+    messageId: bigint({ mode: "number" }),
+    hasPhoto: boolean().notNull().default(false),
+    pinned: boolean().notNull().default(false),
+    /** Items the post now says are sold out (product ids), and how often it was changed. */
+    soldOut: jsonb().$type<number[]>().notNull().default([]),
+    edits: smallint().notNull().default(0),
+    createdBy: bigint({ mode: "number" }),
+    createdAt: createdAt(),
+    sentAt: ts(),
+  },
+  (t) => [
+    unique("channel_posts_shop_id_key").on(t.shopId, t.id),
+    foreignKey({
+      name: "channel_posts_channel_fk",
+      columns: [t.shopId, t.channelId],
+      foreignColumns: [shopChannels.shopId, shopChannels.id],
+    }),
+    index("channel_posts_channel_idx").on(t.channelId, t.id),
+    check("channel_posts_kind", sql`${t.kind} in ('items', 'discounts', 'reopen', 'follow', 'own')`),
+    check(
+      "channel_posts_status",
+      sql`${t.status} in ('waiting', 'queued', 'held', 'sent', 'skipped', 'failed')`,
+    ),
+  ],
+);
+
+/**
+ * Someone who opened the shop from a post's button, once per post. What they did after is counted
+ * for the last post they came from within a week: a follow, and orders (orders.channel_post_id).
+ */
+export const channelVisits = pgTable(
+  "channel_visits",
+  {
+    postId: integer()
+      .notNull()
+      .references(() => channelPosts.id),
+    userId: bigint({ mode: "number" }).notNull(),
+    shopId: integer().notNull(),
+    lastAt: ts().notNull().defaultNow(),
+    followedAt: ts(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.postId, t.userId] }),
+    index("channel_visits_user_idx").on(t.userId, t.shopId, t.lastAt),
   ],
 );
 

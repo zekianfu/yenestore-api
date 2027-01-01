@@ -56,8 +56,8 @@ export async function requireMember(
 }
 
 /** Same check as requireMember, for a shop already known by id (bot buttons). */
-export async function roleIn(userId: number, shopId: ShopId): Promise<Role | null> {
-  const [row] = await db
+export async function roleIn(userId: number, shopId: ShopId, conn: Conn = db): Promise<Role | null> {
+  const [row] = await conn
     .select({ role: shopMembers.role })
     .from(shopMembers)
     .where(inShop(shopMembers.shopId, shopId, eq(shopMembers.userId, userId)));
