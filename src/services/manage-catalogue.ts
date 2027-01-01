@@ -35,6 +35,7 @@ import {
   type KindRules,
   optionNamesAllowed,
 } from "../lib/shop-types";
+import { reindex } from "./find-index";
 import { kindOf, publicKind } from "./kinds";
 import { normalizeSearch } from "../lib/text";
 import { planLimits } from "./billing";
@@ -231,7 +232,7 @@ export async function createProduct(shop: Shop, shopId: ShopId, actorId: number,
 
   for (let attempt = 0; ; attempt++) {
     try {
-      return await db.transaction(async (tx) => {
+      const made = await db.transaction(async (tx) => {
         // The type decides the fields. It may only change while a shop has no products (Look
         // page), so hold it steady while this first product is saved.
         const [now] = await tx
@@ -285,8 +286,11 @@ export async function createProduct(shop: Shop, shopId: ShopId, actorId: number,
         await tx
           .insert(auditLog)
           .values({ shopId, actorUserId: actorId, action: "product.create", target: p!.publicId });
-        return { publicId: p!.publicId };
+        return p!;
       });
+      // Buyers find it at once, not after the search's next round.
+      await reindex(made.id);
+      return { publicId: made.publicId };
     } catch (err) {
       // Two products drew the same random link id: draw again (once is plenty at 3·10^10).
       if (attempt === 0 && isUniqueViolation(err, "products_publicId_unique")) continue;
@@ -468,6 +472,7 @@ export async function updateProduct(
   // another product took over in the meantime is usually kept (a split-second window remains, and
   // only a hand-made request by this shop's own editors could use it: the app never sends old keys).
   await deleteObjects(await stillUnused(shopId, removedPhotos));
+  await reindex(current.id);
   return { publicId };
 }
 
@@ -482,7 +487,7 @@ export const addisNextMonthStart = (at: SQL = sql`now()`) =>
   sql`(date_trunc('month', ${at} at time zone 'Africa/Addis_Ababa') + interval '1 month') at time zone 'Africa/Addis_Ababa'`;
 
 export async function deleteProduct(shopId: ShopId, actorId: number, publicId: string) {
-  await db.transaction(async (tx) => {
+  const gone = await db.transaction(async (tx) => {
     const [p] = await tx
       .select({ id: products.id, status: products.status })
       .from(products)
@@ -525,7 +530,9 @@ export async function deleteProduct(shopId: ShopId, actorId: number, publicId: s
       target: publicId,
       data: { wasShown: p.status === "active" },
     });
+    return p.id;
   });
+  await reindex(gone);
 }
 
 /** Of these photo keys, the ones no product of the shop uses any more. */

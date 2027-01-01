@@ -17,6 +17,10 @@ import { trustedShopId, type ShopId } from "../db/scope";
 import { newProductPublicId } from "../lib/ids";
 import { issueSession } from "../lib/session";
 import { productSearchText } from "../services/catalogue";
+import { clearFoundShops } from "../services/find";
+import { clearLexicon } from "../services/find-lexicon";
+import { clearSearchCounts } from "../services/find-stats";
+import { clearSuggestions } from "../services/find-suggest";
 import { clearForYouCache } from "../services/foryou";
 import type { Shop } from "../services/shops";
 import type { User } from "../services/users";
@@ -35,6 +39,10 @@ export async function resetDb() {
   const [where] = await db.execute<{ name: string }>(sql`select current_database() as name`);
   if (where?.name !== "yenestore_test") throw new Error("refusing to reset a non-test database");
   clearForYouCache();
+  clearLexicon();
+  clearFoundShops();
+  clearSuggestions();
+  clearSearchCounts();
   await db.execute(sql`truncate table
     audit_log, jobs, outbox, buyer_blocks, order_events, order_items, orders, order_counters,
     variant_stock, variants, product_photos, products, categories, delivery_zones, branches,
@@ -42,21 +50,28 @@ export async function resetDb() {
     platform_settings, broadcasts, payments, plans, reviews, rate_limits, alert_items, item_alerts, reports,
     channel_visits, channel_posts, channel_connects, shop_channels, shop_pages, discount_codes, day_closings, credit_moves, shop_sale_items, shop_sales, credit_people, money_entries, entry_repeats,
     shop_money_settings, shop_follows, shop_posts, shop_follow_state, verify_requests, requests,
+    product_search, search_same, search_days, search_totals, shop_search_days, shop_search_words,
     shops, users restart identity cascade`);
+  // The words that mean the same, as the migration made them.
+  await db.execute(sql.raw(seedOf("0042_search.sql", "search_same")));
   // Shop kinds: exactly the built-in ones the migration made (its own INSERT, run again), so a
   // test that edits or adds a kind can't change the next test, or the next file.
   await db.execute(sql`delete from shop_kinds`);
-  await db.execute(sql.raw(kindSeed()));
+  await db.execute(sql.raw(seedOf("0031_shop_kinds.sql", "shop_kinds")));
   clearKindsCache();
   clearSwitchCache();
 }
-let seed: string | undefined;
-function kindSeed(): string {
-  if (seed) return seed;
-  const file = readFileSync(new URL("../db/migrations/0031_shop_kinds.sql", import.meta.url), "utf8");
-  const insert = file.split("--> statement-breakpoint").find((s) => s.includes('INSERT INTO "shop_kinds"'));
-  if (!insert) throw new Error("the shop kinds seed is missing from migration 0031");
-  return (seed = insert.replace(/^\s*--.*$/gm, "").trim());
+const seeds = new Map<string, string>();
+/** A migration's own INSERT for a table, to run again. */
+function seedOf(migration: string, table: string): string {
+  const old = seeds.get(table);
+  if (old) return old;
+  const file = readFileSync(new URL(`../db/migrations/${migration}`, import.meta.url), "utf8");
+  const insert = file.split("--> statement-breakpoint").find((s) => s.includes(`INSERT INTO "${table}"`));
+  if (!insert) throw new Error(`the ${table} seed is missing from migration ${migration}`);
+  const made = insert.replace(/^\s*--.*$/gm, "").trim();
+  seeds.set(table, made);
+  return made;
 }
 
 let nextUserId = 1000;

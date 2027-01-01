@@ -9,6 +9,7 @@ import { inShop, type ShopId } from "../db/scope";
 import { ApiError } from "../lib/errors";
 import { normalizeSearch } from "../lib/text";
 import { buildXlsx } from "../lib/xlsx";
+import { reindex } from "./find-index";
 import { kindOf } from "./kinds";
 import { checkProductLimit, createProduct, setStock, type VariantInput } from "./manage-catalogue";
 import { stockPage } from "./money";
@@ -44,7 +45,7 @@ export async function saveSheet(shop: Shop, shopId: ShopId, actorId: number, cha
     throw new ApiError(422, "validation_failed", "An item is listed twice.");
   if (byId.some((c) => c.onHand !== undefined) && (await kindOf(shop.type)).mode === "ask")
     throw new ApiError(422, "validation_failed", "This shop's items aren't counted in stock.");
-  await db.transaction(async (tx) => {
+  const changed = await db.transaction(async (tx) => {
     // Products first, then their versions, then stock: the order the phone's editor locks them in.
     const own = await tx
       .select({ id: products.id })
@@ -113,12 +114,14 @@ export async function saveSheet(shop: Shop, shopId: ShopId, actorId: number, cha
     await tx
       .insert(auditLog)
       .values({ shopId, actorUserId: actorId, action: "product.sheet", data: { variants: ids } });
+    return [...live];
   });
+  await reindex(...changed);
 }
 
 /** Shows an item to buyers, or hides it. */
 export async function showItem(shopId: ShopId, actorId: number, publicId: string, show: boolean) {
-  await db.transaction(async (tx) => {
+  const changed = await db.transaction(async (tx) => {
     const [p] = await tx
       .select({ id: products.id, status: products.status, hiddenBy: products.platformHiddenAt })
       .from(products)
@@ -147,7 +150,9 @@ export async function showItem(shopId: ShopId, actorId: number, publicId: string
       action: show ? "product.show" : "product.hide",
       target: publicId,
     });
+    return p.id;
   });
+  await reindex(changed);
 }
 
 // ── Excel ────────────────────────────────────────────────────

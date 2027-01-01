@@ -7,6 +7,7 @@ import { alert, alertsOn, errorWords } from "./lib/alerts";
 import { startRunner } from "./jobs/runner";
 import { log, setErrorListener } from "./lib/logger";
 import { attachWebhookBot } from "./routes/telegram";
+import { flushSearches } from "./services/find-stats";
 import { grantFirstSuperAdmin } from "./services/first-admin";
 
 // Every error line also goes to the alert list (each kind at most once per 15 minutes).
@@ -94,6 +95,7 @@ async function shutdown(signal: string) {
   clearInterval(firstAdminTimer);
   await new Promise<void>((resolve) => server.close(() => resolve()));
   await stopRunner();
+  await flushSearches();
   await sql.end({ timeout: 5 });
   log.info("shutdown complete");
   process.exit(0);

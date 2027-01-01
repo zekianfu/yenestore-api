@@ -12,6 +12,7 @@ import { pick } from "../lib/say";
 import { cleanup } from "./cleanup";
 import { alertSweep } from "../services/alerts";
 import { ChannelStopped, channelSweep, deliverChannel } from "../services/channels";
+import { findSweep } from "../services/find-index";
 import { followSweep } from "../services/follows";
 import { verifySweep } from "../services/verify";
 import { billingSweep } from "../services/billing";
@@ -512,6 +513,8 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
   let lastVerify = 0;
   let lastBackup = 0;
   let backingUp: Promise<void> | null = null;
+  let lastFind = 0;
+  let finding: Promise<void> | null = null;
   const tick = async () => {
     try {
       await runJobs();
@@ -658,6 +661,21 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
             verifying = null;
           });
       }
+      // The search: items whose words, price, stock or shop changed since the last look (one copy at
+      // a time). A product saved in the app is there at once (reindex); this covers everything else.
+      if (!stopped && !finding && Date.now() - lastFind > 20_000) {
+        lastFind = Date.now();
+        finding = findSweep(() => stopped)
+          .then(
+            (read) => {
+              if (read && read > 50) log.info("search sweep", { read });
+            },
+            (err: unknown) => log.warn("search sweep failed", { err }),
+          )
+          .finally(() => {
+            finding = null;
+          });
+      }
       // The daily backup (R7) runs beside the rounds too; one copy a day gets the turn.
       if (!stopped && !backingUp && Date.now() - lastBackup > 10 * 60_000) {
         lastBackup = Date.now();
@@ -694,5 +712,6 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
     await following;
     await posting;
     await verifying;
+    await finding;
   };
 }

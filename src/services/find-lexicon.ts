@@ -179,6 +179,16 @@ export class Words {
     }
     return found;
   }
+
+  /** Words that begin the way `start` sounds, the most used first: "sneek" → sneakers. */
+  sounding(start: string, limit: number): Entry[] {
+    const sound = soundOf(start);
+    if (sound.length < 3) return [];
+    return this.latin
+      .filter((e) => e.items > 0 && e.sound.startsWith(sound))
+      .sort((a, b) => b.items - a.items)
+      .slice(0, limit);
+  }
 }
 
 /** Which of a–z a word has, one bit each. */

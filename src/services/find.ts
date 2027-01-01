@@ -16,6 +16,7 @@ import { cleanText, formsOf, lexeme, tokensOf } from "../lib/find-text";
 import {
   bedsLabel,
   brandLabel,
+  MAX_QUERY,
   ownQuery,
   readSearch,
   shopQuery,
@@ -95,8 +96,45 @@ export const NOTHING_CHOSEN: Chosen = {
   stock: false,
 };
 
+/** A filter's key in a web address: a colour, a size, a brand, a year … */
+const KEY_RE = /^[\p{L}\p{N}.]{1,40}$/u;
+const MOST_TAGS = 30;
+
+/**
+ * The search as it is written in a web address: q, f=colour:white,size:42, min and max (whole ETB),
+ * sale, rated, verified, stock (=1), sort, page, exact. Anything odd is left out, so an old link still works.
+ */
+export function readAddress(get: (name: string) => string | undefined) {
+  const tags: Chosen["tags"] = {};
+  for (const pair of (get("f") ?? "").split(",").slice(0, MOST_TAGS)) {
+    const at = pair.indexOf(":");
+    const group = TAG_GROUPS.find((g) => g === pair.slice(0, at));
+    const key = pair.slice(at + 1).toLowerCase();
+    if (!group || !KEY_RE.test(key)) continue;
+    const list = (tags[group] ??= []);
+    if (!list.includes(key)) list.push(key);
+  }
+  const birr = (name: string) => {
+    const v = get(name);
+    return v && /^\d{1,9}$/.test(v) ? Number(v) * 100 : null;
+  };
+  const on = (name: string) => get(name) === "1";
+  const sort = (["best", "up", "down", "new"] as const).find((s) => s === get("sort")) ?? null;
+  const page = /^\d{1,3}$/.test(get("page") ?? "") ? Number(get("page")) : 1;
+  const chosen: Chosen = {
+    tags,
+    min: birr("min"),
+    max: birr("max"),
+    sale: on("sale"),
+    rated: on("rated"),
+    verified: on("verified"),
+    stock: on("stock"),
+  };
+  return { q: (get("q") ?? "").slice(0, MAX_QUERY), chosen, sort, page, exact: on("exact") };
+}
+
 /** One shop's own items, or every open shop's. */
-interface Scope {
+export interface Scope {
   shopId: ShopId | null;
   /** The shop's own search works while it is paused, as its pages do. */
   paused: boolean;
@@ -111,13 +149,15 @@ export interface FindInput {
   exact?: boolean;
   shop?: { row: typeof shopsTable.$inferSelect; id: ShopId } | null;
   viewer?: { id: number; personalised: boolean } | null;
+  /** On the website, where nobody is signed in: the same for the same visitor today (find-stats.ts). */
+  visitor?: string | null;
   /** Counted and learned from only when a person really searched (not "See all" of a row, a test …). */
   count?: boolean;
 }
 
 // ── From what was asked to what the database is asked ────────
 
-interface Part {
+export interface Part {
   /** Which filter it is, so one can be left out at a time. Terms are "word:0", "word:1" … */
   group: string;
   /** In the database's search language: used with the index. */
@@ -167,7 +207,8 @@ function wordsOf(f: Pick<ReadFilter, "group" | "key" | "label">): string[] {
   return [];
 }
 
-function partsOf(r: Reading, c: Chosen): Part[] {
+/** `strict`: who it is for must be said by the item itself (for suggestions). */
+export function partsOf(r: Reading, c: Chosen, strict = false): Part[] {
   const parts: Part[] = [];
   const chosen = new Set(Object.entries(c.tags).flatMap(([g, keys]) => (keys?.length ? [g] : [])));
   const category = r.filters.find((f) => f.group === "cat");
@@ -227,7 +268,7 @@ function partsOf(r: Reading, c: Chosen): Part[] {
     else
       parts.push({
         group,
-        query: `(${list.map((f) => softQuery(f, wordsOf(f), r.terms.length === 0)).join(" | ")})`,
+        query: `(${list.map((f) => softQuery(f, wordsOf(f), strict || r.terms.length === 0)).join(" | ")})`,
       });
   }
 
@@ -259,9 +300,9 @@ const inScope = (scope: Scope) =>
         scope.paused ? sql`s.status in ('open', 'paused')` : sql`s.status = 'open'`,
       )!;
 
-const textQuery = (parts: readonly Part[]) => parts.flatMap((p) => p.query ?? []).join(" & ");
+export const textQuery = (parts: readonly Part[]) => parts.flatMap((p) => p.query ?? []).join(" & ");
 
-function where(parts: readonly Part[], scope: Scope): SQL {
+export function where(parts: readonly Part[], scope: Scope): SQL {
   const query = textQuery(parts);
   return and(
     inScope(scope),
@@ -269,9 +310,9 @@ function where(parts: readonly Part[], scope: Scope): SQL {
     ...parts.flatMap((p) => p.cond ?? []),
   )!;
 }
-const FROM = sql.raw("product_search ps join shops s on s.id = ps.shop_id");
+export const FROM = sql.raw("product_search ps join shops s on s.id = ps.shop_id");
 
-async function countOf(parts: readonly Part[], scope: Scope): Promise<number> {
+export async function countOf(parts: readonly Part[], scope: Scope): Promise<number> {
   const [row] = await db.execute<{ n: number }>(
     sql`select count(*)::int as n from ${FROM} where ${where(parts, scope)}`,
   );
@@ -321,7 +362,7 @@ function scores(r: Reading, c: Chosen) {
   return { first, second };
 }
 
-async function idsOf(
+export async function idsOf(
   r: Reading,
   c: Chosen,
   parts: readonly Part[],
@@ -362,7 +403,7 @@ async function idsOf(
 // ── What is shown ────────────────────────────────────────────
 
 /** Cards in the order of `ids`; an item sold, hidden or closed a moment ago is simply left out. */
-async function cardsOf(ids: readonly number[], scope: Scope) {
+export async function cardsOf(ids: readonly number[], scope: Scope) {
   if (ids.length === 0) return [];
   const order = sql`array_position(array[${sql.join(
     ids.map((id) => sql`${id}::int`),
@@ -697,12 +738,12 @@ export async function find(input: FindInput) {
     if (viewer) await recordSearch(viewer, words, input.shop?.id);
     countSearch({
       words,
-      person: viewer?.id ?? null,
+      person: viewer?.id ?? input.visitor ?? null,
       total,
-      category: r.filters.find((f) => f.group === "cat")?.key ?? r.terms.find((t) => t.cat)?.cat ?? null,
-      items: [...items, ...near.flatMap((n) => n.items)].map((x) => x.shop.code),
+      category: r.about,
+      shops: [...items, ...near.flatMap((n) => n.items)].filter((x) => !x.ad).map((x) => x.shop.code),
       ms: performance.now() - started,
-      shopId: input.shop?.id ?? null,
+      inShop: scope.shopId !== null,
     });
   }
   return {
@@ -747,6 +788,40 @@ async function adFor(words: string, parts: Part[], r: Reading, c: Chosen, scope:
     if (card) return { ...card, ad: ad.id };
   }
   return null;
+}
+
+/** A search kept to watch for new items (services/alerts.ts), or null when it asks for nothing. */
+export async function watchFor(q: string, f: string) {
+  const { chosen } = readAddress((name) => (name === "f" ? f : undefined));
+  const r = readSearch(q, await lexicon());
+  const query = textQuery(partsOf(r, chosen));
+  const priced = r.filters.find((x) => x.group === "price");
+  return query
+    ? {
+        query,
+        // The words without their price, which is kept apart: it can be changed later on its own.
+        q: priced ? priced.without : r.text,
+        f: addressOf(chosen.tags),
+        price: r.price,
+        sale: r.filters.some((x) => x.group === "sale"),
+      }
+    : null;
+}
+/** Filters as in the address: "colour:white,size:42". */
+export const addressOf = (tags: Chosen["tags"]) =>
+  TAG_GROUPS.flatMap((g) => (tags[g] ?? []).map((k) => `${g}:${k}`)).join(",");
+
+/** Whether an item has any of these words: what a buyer opened it for (find-stats.ts). */
+export async function itemHas(shopId: ShopId, publicId: string, words: string): Promise<boolean> {
+  const r = readSearch(words, await lexicon());
+  const any = partsOf(r, NOTHING_CHOSEN).flatMap((p) =>
+    p.query && !p.query.startsWith("!") ? [p.query] : [],
+  );
+  if (any.length === 0) return false;
+  const [row] = await db.execute<{ ok: boolean }>(sql`
+    select true as ok from product_search ps join products p on p.id = ps.product_id
+    where p.shop_id = ${shopId} and p.public_id = ${publicId} and ps.doc @@ ${any.map((q) => `(${q})`).join(" | ")}::tsquery`);
+  return !!row?.ok;
 }
 
 /** Nothing in this shop: what the other shops have, when the shop's plan shows them. */

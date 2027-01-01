@@ -68,6 +68,11 @@ export async function removeOldRows(): Promise<{ outbox: number; jobs: number }>
         and greatest(u.interest_cleared_at, u.forgotten_at) > now() - interval '2 days'
         and e.created_at <= greatest(u.interest_cleared_at, u.forgotten_at)`);
   }
+  // What people search for, in numbers by day (services/find-stats.ts): the last 90 days.
+  for (const table of [sql`search_days`, sql`search_totals`, sql`shop_search_days`, sql`shop_search_words`])
+    await db.execute(
+      sql`delete from ${table} where day < (now() at time zone 'Africa/Addis_Ababa')::date - 90`,
+    );
   // Shared limits whose window ended over an hour ago count nothing any more.
   await db.execute(sql`
     delete from rate_limits where key in (

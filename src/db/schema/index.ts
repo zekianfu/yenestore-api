@@ -1112,9 +1112,19 @@ export const itemAlerts = pgTable(
     area: varchar({ length: 80 }),
     /**
      * Saved from the new search: matched the way it searches (services/find.ts), not as one phrase.
-     * `query` is ready for the database; `v` is the version of the search's words it was made with.
+     * `q` and `f` are what was searched (words, and filters as in its address); `query` is that for
+     * the database, made with version `v` of the search's rules.
      */
-    find: jsonb().$type<{ v: number; query: string; minSantim: number | null; sale: boolean }>(),
+    find: jsonb().$type<{
+      v: number;
+      q: string;
+      f: string;
+      query: string;
+      minSantim: number | null;
+      sale: boolean;
+      /** More items matched when it was saved than were written down: only newly listed ones are told. */
+      many?: boolean;
+    }>(),
     expiresAt: ts().notNull(),
     /** When the bot asked "Keep this alert?" (once per period; cleared on renew). */
     expiryAskedAt: ts(),

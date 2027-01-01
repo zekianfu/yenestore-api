@@ -31,6 +31,8 @@ import { both, dayBoth, etbAm, type Both } from "../lib/say";
 import { normalizeSearch } from "../lib/text";
 import { env } from "../env";
 import { alertsLink, productLink } from "../lib/start-param";
+import { watchFor } from "./find";
+import { FIND_VERSION, indexProducts } from "./find-index";
 import { findKind } from "./kinds";
 import { productCards, type ShopType } from "./marketplace";
 import { queueMessage, type OutgoingMessage } from "./queue";
@@ -67,6 +69,11 @@ export interface AlertInput {
   maxPrice: number | null;
   shopType: ShopType | null;
   area: string | null;
+  /**
+   * Saved from the search of 1 Jan 2027: matched as it searches (any word order, colours, sizes …)
+   * instead of the label as one phrase. `q` and `f` as in its address; the label is only a name then.
+   */
+  find?: { q: string; f: string; minPrice: number | null; sale: boolean } | null;
 }
 
 /** The words an alert matches: the marketplace's own normalising, at most 60 characters. */
@@ -81,12 +88,25 @@ async function cleanInput(raw: AlertInput) {
   const area = raw.area?.replace(/\s+/g, " ").trim().slice(0, 80) || null;
   if (raw.shopType && !(await findKind(raw.shopType)))
     throw new ApiError(422, "validation_failed", "Choose a type.");
+  const watch = raw.find ? await watchFor(raw.find.q, raw.find.f) : null;
+  if (raw.find && !watch) throw new ApiError(422, "validation_failed", "Type at least two letters.");
+  // A price said in the words counts too ("white shoes under 5000"); one chosen beside them wins.
+  const max = raw.maxPrice === null ? (watch?.price?.max ?? null) : raw.maxPrice * 100;
+  const min = raw.find?.minPrice == null ? (watch?.price?.min ?? null) : raw.find.minPrice * 100;
   return {
     label,
     words,
-    maxPriceSantim: raw.maxPrice === null ? null : raw.maxPrice * 100,
+    maxPriceSantim: max,
     shopType: raw.shopType,
     area,
+    find: watch && {
+      v: FIND_VERSION,
+      q: watch.q,
+      f: watch.f,
+      query: watch.query,
+      minSantim: min,
+      sale: raw.find!.sale || watch.sale,
+    },
   };
 }
 
@@ -106,7 +126,7 @@ const wordsPattern = (words: SQL) =>
  */
 function productStates(ids: SQL) {
   return sql`
-    select p.id as product_id, p.created_at, p.search_text, s.type::text as shop_type, s.area, s.city,
+    select p.id as product_id, p.created_at, p.published_at, p.search_text, s.type::text as shop_type, s.area, s.city,
       (s.status = 'open' and p.status = 'active') as listed,
       coalesce(st.in_stock, false) as in_stock,
       coalesce(st.price_in_stock, st.price_any) as price
@@ -124,12 +144,22 @@ function productStates(ids: SQL) {
 }
 
 const alertMatches = (a: string, st: string) =>
-  sql.raw(`${st}.search_text ilike '%' || replace(replace(replace(${a}.words, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'
+  sql.raw(`${a}.find is null
+    and ${st}.search_text ilike '%' || replace(replace(replace(${a}.words, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'
+    and (${a}.shop_type is null or ${a}.shop_type = ${st}.shop_type)
+    and (${a}.area is null or lower(${a}.area) = lower(trim(${st}.area)) or lower(${a}.area) = lower(trim(${st}.city)))`);
+
+/** The same for an alert saved from the search: `ps` is the product's row there (services/find-index.ts). */
+const findMatches = (a: string, st: string) =>
+  sql.raw(`ps.doc @@ ${a}.q
+    and (${a}.find ->> 'minSantim' is null or ps.price_max >= (${a}.find ->> 'minSantim')::bigint)
+    and ((${a}.find ->> 'sale')::boolean is not true or ps.sale_pct > 0)
     and (${a}.shop_type is null or ${a}.shop_type = ${st}.shop_type)
     and (${a}.area is null or lower(${a}.area) = lower(trim(${st}.area)) or lower(${a}.area) = lower(trim(${st}.city)))`);
 
 /** Records, without any message, what the alert's words match right now. */
-async function seed(conn: Conn, alertId: number) {
+async function seed(conn: Conn, alertId: number, fromSearch: boolean) {
+  if (fromSearch) return seedFromSearch(conn, alertId);
   await conn.execute(sql`
     insert into alert_items (alert_id, product_id, qualifies, in_stock, price_santim, reason, notified_at, ever_listed)
     select a.id, st.product_id,
@@ -146,6 +176,26 @@ async function seed(conn: Conn, alertId: number) {
     ) st on true
     where a.id = ${alertId} and ${alertMatches("a", "st")}
     on conflict (alert_id, product_id) do nothing`);
+}
+
+async function seedFromSearch(conn: Conn, alertId: number) {
+  const seen = await conn.execute(sql`
+    insert into alert_items (alert_id, product_id, qualifies, in_stock, price_santim, reason, notified_at, ever_listed)
+    select a.id, st.product_id,
+      st.listed and st.in_stock and (a.max_price_santim is null or st.price <= a.max_price_santim),
+      st.in_stock, st.price, 'existing', now(), st.listed
+    from (select *, (find ->> 'query')::tsquery as q from item_alerts where id = ${alertId}) a
+    join lateral (select p2.product_id from product_search p2 where p2.doc @@ a.q
+      order by p2.product_id desc limit ${SEED_LIMIT}) hit on true
+    join lateral (${productStates(sql`hit.product_id`)}) st on true
+    join product_search ps on ps.product_id = st.product_id
+    where ${findMatches("a", "st")}
+    on conflict (alert_id, product_id) do nothing
+    returning product_id`);
+  if (seen.length >= SEED_LIMIT)
+    await conn.execute(
+      sql`update item_alerts set find = find || '{"many":true}' where id = ${alertId} and find is not null`,
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -205,7 +255,11 @@ export async function createAlert(userId: number, raw: AlertInput) {
       .where(
         and(
           eq(itemAlerts.userId, userId),
-          eq(itemAlerts.words, input.words),
+          input.find
+            ? sql`${itemAlerts.find} ->> 'query' = ${input.find.query}
+                and (${itemAlerts.find} ->> 'minSantim')::bigint is not distinct from ${input.find.minSantim}::bigint
+                and (${itemAlerts.find} ->> 'sale')::boolean = ${input.find.sale}`
+            : and(isNull(itemAlerts.find), eq(itemAlerts.words, input.words)),
           sql`${itemAlerts.expiresAt} > now()`,
           input.maxPriceSantim === null
             ? isNull(itemAlerts.maxPriceSantim)
@@ -226,7 +280,7 @@ export async function createAlert(userId: number, raw: AlertInput) {
         seenAt: sql`now()`,
       })
       .returning({ id: itemAlerts.id });
-    await seed(tx, row!.id);
+    await seed(tx, row!.id, !!input.find);
     return { id: row!.id };
   });
 }
@@ -311,15 +365,32 @@ export async function getAlert(userId: number, id: number) {
 /** Changes the words or limits. What it saw before is forgotten and the new matches recorded silently. */
 export async function updateAlert(userId: number, id: number, raw: AlertInput) {
   await requireOn("item_alerts");
-  const input = await cleanInput(raw);
   const a = await ownAlert(userId, id);
+  // One saved from the search stays one: the same search with a new price, or the new words.
+  const was = a.find;
+  const sameWords = was && raw.label.replace(/\s+/g, " ").trim() === a.label;
+  const input = await cleanInput({
+    ...raw,
+    find:
+      raw.find ??
+      (!was
+        ? null
+        : sameWords
+          ? {
+              q: was.q,
+              f: was.f,
+              minPrice: was.minSantim === null ? null : was.minSantim / 100,
+              sale: was.sale,
+            }
+          : { q: raw.label, f: "", minPrice: null, sale: false }),
+  });
   await db.transaction(async (tx) => {
     await tx
       .update(itemAlerts)
       .set({ ...input, updatedAt: sql`now()`, seenAt: sql`now()`, watchFrom: sql`now()` })
       .where(eq(itemAlerts.id, a.id));
     await tx.delete(alertItems).where(eq(alertItems.alertId, a.id));
-    await seed(tx, a.id);
+    await seed(tx, a.id, !!input.find);
   });
   return { id: a.id };
 }
@@ -355,7 +426,7 @@ export async function renewAlert(userId: number, id: number) {
     // Started again after it ended: what changed meanwhile was never watched, so start fresh.
     if (ended) {
       await tx.delete(alertItems).where(eq(alertItems.alertId, a.id));
-      await seed(tx, a.id);
+      await seed(tx, a.id, !!a.find);
     }
     const [r] = await tx
       .select({ expiresAt: itemAlerts.expiresAt })
@@ -463,7 +534,80 @@ type MatchRow = {
   prev_price: string | null;
   prev_reason: Reason | null;
   prev_ever_listed: boolean | null;
+  /** The alert is for items on sale. */
+  wants_sale?: boolean | null;
 };
+
+/**
+ * The changed products for alerts saved from the search: those that match now, and those an alert
+ * knew that no longer do (size 46 sold out): kept as "none in stock", so its return is told. A fault
+ * here is logged and never holds up the other alerts.
+ */
+async function searchChanges(ids: number[]): Promise<MatchRow[]> {
+  try {
+    const [any] = await db.execute(
+      sql`select 1 as one from item_alerts where find is not null and expires_at > now() limit 1`,
+    );
+    if (!any) return [];
+    // Written again first: the search's own sweep may not have come to them yet.
+    await indexProducts(ids);
+    const rows = await db.execute<MatchRow & { fits: boolean }>(sql`
+      with st as (${productStates(
+        sql.join(
+          ids.map((i) => sql`${i}`),
+          sql`, `,
+        ),
+      )}),
+      al as materialized (select a.*, (a.find ->> 'query')::tsquery as q from item_alerts a
+        where a.expires_at > now() and a.find is not null)
+      select * from (
+        select a.id as alert_id, st.product_id, a.watch_from as alert_created_at, a.max_price_santim,
+          -- All that matched was written down when it was saved. So one that wasn't there, and is now,
+          -- is new to this buyer even if the shop had the item before: its size 46 came in, or it
+          -- went on sale. (A draft is new the day it is shown.)
+          case when ai.alert_id is null and a.find ->> 'many' is null then now()
+            else greatest(st.created_at, st.published_at) end as created_at,
+          st.listed, st.in_stock, st.price, (a.find ->> 'sale')::boolean as wants_sale,
+          ai.qualifies as prev_qualifies, ai.in_stock as prev_in_stock, ai.price_santim as prev_price,
+          ai.reason as prev_reason, ai.ever_listed as prev_ever_listed,
+          coalesce(${findMatches("a", "st")}, false) as fits
+        from st join al a on true
+        left join product_search ps on ps.product_id = st.product_id
+        left join alert_items ai on ai.alert_id = a.id and ai.product_id = st.product_id) x
+      where fits or prev_qualifies is not null`);
+    return rows.map((r) => ({ ...r, in_stock: r.in_stock && r.fits }));
+  } catch (err) {
+    log.warn("alerts saved from a search were not checked", { products: ids.length, err: String(err) });
+    return [];
+  }
+}
+
+/**
+ * After the search's rules change, the saved searches are written with the new ones, once every item
+ * has been. What they find now and didn't before was there all along: written down, not told.
+ */
+async function refreshWatched() {
+  const old = await db
+    .select({ id: itemAlerts.id, find: itemAlerts.find })
+    .from(itemAlerts)
+    .where(sql`${itemAlerts.find} is not null and (${itemAlerts.find} ->> 'v')::int <> ${FIND_VERSION}`)
+    .limit(500);
+  if (old.length === 0) return;
+  const [behind] = await db.execute(
+    sql`select 1 as one from product_search where version <> ${FIND_VERSION} limit 1`,
+  );
+  if (behind) return;
+  for (const a of old) {
+    const watch = await watchFor(a.find!.q, a.find!.f);
+    await db.transaction(async (tx) => {
+      await tx
+        .update(itemAlerts)
+        .set({ find: { ...a.find!, v: FIND_VERSION, query: watch?.query ?? a.find!.query } })
+        .where(eq(itemAlerts.id, a.id));
+      await seed(tx, a.id, true);
+    });
+  }
+}
 
 /** What one product's new state means for one alert. Exported for tests. */
 export function decide(r: {
@@ -505,7 +649,7 @@ export function decide(r: {
 /** Compares the changed products with every alert they match and records what changed. */
 async function applyChanges(ids: number[]) {
   if (ids.length === 0) return 0;
-  const rows = await db.execute<MatchRow>(sql`
+  const byWords = await db.execute<MatchRow>(sql`
     with st as (${productStates(
       sql.join(
         ids.map((i) => sql`${i}`),
@@ -519,6 +663,7 @@ async function applyChanges(ids: number[]) {
     from st
     join item_alerts a on a.expires_at > now() and ${alertMatches("a", "st")}
     left join alert_items ai on ai.alert_id = a.id and ai.product_id = st.product_id`);
+  const rows = [...byWords, ...(await searchChanges(ids))];
   let told = 0;
   const events: (typeof alertItems.$inferInsert)[] = [];
   const states: (typeof alertItems.$inferInsert)[] = [];
@@ -553,7 +698,7 @@ async function applyChanges(ids: number[]) {
         });
       continue;
     }
-    const d = decide({
+    let d = decide({
       qualifies,
       inStock: r.in_stock,
       price,
@@ -561,6 +706,10 @@ async function applyChanges(ids: number[]) {
       productIsNewer: new Date(r.created_at) > new Date(r.alert_created_at),
       prev,
     });
+    // On sale again, for an alert that asked for sales: the price came down, it wasn't out of stock.
+    const was = prev?.price ?? null;
+    if (d.tell && d.reason === "restock" && r.wants_sale && was !== null && price !== null && price < was)
+      d = { tell: true, reason: "cheaper", wasPrice: was };
     const base = {
       alertId: r.alert_id,
       productId: r.product_id,
@@ -660,6 +809,9 @@ export async function alertSweep(
 ) {
   const lease = await takeTurn();
   if (!lease) return null;
+  await refreshWatched().catch((err: unknown) =>
+    log.warn("alerts saved from a search were not rewritten", { err: String(err) }),
+  );
   const saved = lease.cursorAt ?? new Date().toISOString();
   const savedId = lease.cursorId ?? 0;
   const here = `${saved}/${savedId}`;

@@ -32,6 +32,9 @@ import {
   showsOtherShops,
   similarItems,
 } from "../services/marketplace";
+import { find, findFilters, itemHas, readAddress } from "../services/find";
+import { countOpened } from "../services/find-stats";
+import { homeExtras, searchStart, suggest } from "../services/find-suggest";
 import {
   clearHistory,
   forYou,
@@ -743,6 +746,13 @@ v1.get("/shops/:code/products/:publicId", async (c) => {
   const product = await getProduct(shopId, publicId.data, shop.type);
   // For you learns from what was opened (only while the person has it on).
   await recordView(c.get("user"), shopId, publicId.data);
+  // Opened from a search: counted for the shop, without saying who (services/find-stats.ts).
+  const words = c.req.query("found")?.slice(0, 80);
+  if (words)
+    void countOpened(
+      { shop: { id: shopId, code: shop.code }, publicId: publicId.data, words, userId: c.get("user").id },
+      () => itemHas(shopId, publicId.data, words),
+    );
   return c.json({
     ...product,
     // What the Share button sends.
@@ -2990,6 +3000,29 @@ v1.get("/market/search", async (c) => {
 
 v1.get("/market/orders", async (c) => c.json(await buyerOrdersEverywhere(c.get("user").id)));
 
+// The search (1 Jan 2027): every open shop's items, or one shop's own (`shop`). What is asked is
+// written as in services/find.ts readAddress. The older /market/search and /shops/:code/products?q=
+// stay as they are, for the app version that uses them.
+const findIn = async (c: Context) => {
+  const code = c.req.query("shop");
+  if (!code) return null;
+  const { shop, shopId } = await resolveVisibleShop(code.slice(0, 40));
+  return { row: shop, id: shopId };
+};
+const asked = (c: Context) => readAddress((name) => c.req.query(name));
+v1.get("/find", async (c) =>
+  c.json(await find({ ...asked(c), shop: await findIn(c), viewer: c.get("user") })),
+);
+v1.get("/find/filters", async (c) => c.json(await findFilters({ ...asked(c), shop: await findIn(c) })));
+v1.get("/find/suggest", async (c) =>
+  c.json(await suggest({ q: (c.req.query("q") ?? "").slice(0, 80), shop: await findIn(c) })),
+);
+v1.get("/find/start", async (c) => {
+  const user = c.get("user");
+  return c.json(await searchStart(user, user.language === "am" ? "am" : "en"));
+});
+v1.get("/find/home", async (c) => c.json(await homeExtras()));
+
 // For you (foryou.png F2, F3): the whole list, and "Not interested" / "Show fewer from this shop".
 v1.get("/market/foryou", async (c) => {
   await requireOn("marketplace");
@@ -3019,6 +3052,16 @@ const alertBody = z.object({
   maxPrice: z.number().int().min(1).max(100_000_000).nullable().default(null),
   shopType: kindKey.nullable().default(null),
   area: z.string().max(80).nullable().default(null),
+  // From the search of 1 Jan 2027: what was searched, as in its address (services/alerts.ts).
+  find: z
+    .object({
+      q: z.string().max(80),
+      f: z.string().max(600).default(""),
+      minPrice: z.number().int().min(1).max(100_000_000).nullable().default(null),
+      sale: z.boolean().default(false),
+    })
+    .nullable()
+    .optional(),
 });
 const alertIdParam = (c: Context) => {
   const n = positiveInt.safeParse(c.req.param("id"));

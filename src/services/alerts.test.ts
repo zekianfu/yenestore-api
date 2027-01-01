@@ -27,6 +27,7 @@ import {
   ALERT_LIMIT,
 } from "./alerts";
 import { productSearchText } from "./catalogue";
+import { FIND_VERSION, indexProducts } from "./find-index";
 import { pick } from "../lib/say";
 import { setSwitch } from "./switches";
 import type { User } from "./users";
@@ -719,6 +720,218 @@ describe("item alerts", () => {
     expect((await save(buyer, "iphone", { maxPrice: -5 })).status).toBe(422);
     expect((await save(buyer, "iphone", { shopType: "spaceships" })).status).toBe(422);
     expect((await call("/v1/alerts/abc", as(buyer))).status).toBe(404);
+  });
+});
+
+describe("alerts saved from a search", () => {
+  type Want = { q: string; f: string; minPrice: number | null; sale: boolean };
+  const want = (q: string, more: Partial<Want> = {}): Want => ({
+    q,
+    f: "",
+    minPrice: null,
+    sale: false,
+    ...more,
+  });
+  const saveSearch = async (label: string, find: Want, more: Record<string, unknown> = {}) => {
+    await index();
+    const r = await save(buyer, label, { ...more, find });
+    expect(r.status, await r.clone().text()).toBe(201);
+    const { id } = await json<{ id: number }>(r);
+    await backdate(id);
+    await db.execute(sql`update products set published_at = created_at where published_at is not null`);
+    return id;
+  };
+  const index = async () =>
+    indexProducts((await db.select({ id: products.id }).from(products)).map((p) => p.id));
+  const told = async () => (await alertMessages()).map(textOf).join("\n");
+
+  let shoes: TestShop;
+  beforeEach(async () => {
+    shoes = await makeShop("selam-shoes", owner, [], {
+      type: "clothes",
+      name: "Selam Shoes",
+      area: "Piassa",
+    });
+  });
+  /** Shoes with one version for each "colour size" and how many of it there are. */
+  async function pair(name: string, versions: Record<string, number>, priceSantim = 400_000) {
+    const [p] = await db
+      .insert(products)
+      .values({
+        shopId: shoes.shopId,
+        publicId: newProductPublicId(),
+        name,
+        searchText: productSearchText(name),
+        status: "active",
+        publishedAt: new Date(),
+        optionNames: ["Colour", "Size"],
+      })
+      .returning();
+    const ids: Record<string, number> = {};
+    for (const [o, n] of Object.entries(versions)) ids[o] = await version(p!.id, o, n, priceSantim);
+    return { id: p!.id, versions: ids };
+  }
+  async function version(productId: number, option: string, stock: number, priceSantim = 400_000) {
+    const [v] = await db
+      .insert(variants)
+      .values({ shopId: shoes.shopId, productId, options: option.split(" "), priceSantim })
+      .returning();
+    await db
+      .insert(variantStock)
+      .values({ shopId: shoes.shopId, variantId: v!.id, branchId: shoes.branchId, onHand: stock });
+    return v!.id;
+  }
+  const touch = (id: number) =>
+    db
+      .update(products)
+      .set({ updatedAt: sql`now()` })
+      .where(eq(products.id, id));
+
+  it("matches as the search does: any word order, the colour and size of one version, not the phrase", async () => {
+    await pair("Leather sneakers", { "White 42": 2 });
+    await saveSearch("White shoes, size 46", want("white shoes size 46"));
+    await sweep();
+    expect(await alertMessages()).toEqual([]);
+
+    await pair("Sneakers, leather", { "White 42": 1, "Black 46": 1 });
+    await pair("Sneakers in black", { "Black 42": 1 });
+    await sweep();
+    expect(await alertMessages()).toEqual([]);
+
+    await pair("Air Max", { "White 46": 1 }, 510_000);
+    await sweep();
+    expect(await told()).toMatch(/Air Max.*ETB 5,100/s);
+    expect(await alertMessages()).toHaveLength(1);
+  });
+
+  it("tells when the size comes in to an item the shop had already, added or back in stock", async () => {
+    const a = await pair("Old runners", { "White 42": 3 });
+    const b = await pair("Old boots", { "White 42": 3, "White 46": 0 });
+    await saveSearch("White shoes, size 46", want("white shoes size 46"));
+    await sweep();
+    // Sold, edited: nothing about the size.
+    await setStock(a.versions["White 42"]!, 2);
+    await touch(b.id);
+    await sweep();
+    expect(await alertMessages()).toEqual([]);
+
+    await version(a.id, "White 46", 1);
+    await touch(a.id);
+    await setStock(b.versions["White 46"]!, 2);
+    await sweep();
+    expect(await told()).toMatch(/Old runners/);
+    expect(await told()).toMatch(/Old boots/);
+  });
+
+  it("a size that sells out and comes back is told as back in stock", async () => {
+    const a = await pair("Runners", { "White 46": 1, "White 42": 5 });
+    const id = await saveSearch("White shoes, size 46", want("white shoes size 46"));
+    await sweep();
+    await setStock(a.versions["White 46"]!, 0);
+    await sweep();
+    expect(await alertMessages()).toEqual([]);
+    const [gone] = await db.select().from(alertItems).where(eq(alertItems.alertId, id));
+    expect(gone).toMatchObject({ qualifies: false, inStock: false });
+    await setStock(a.versions["White 46"]!, 3);
+    await sweep();
+    expect(await told()).toMatch(/Back in stock/);
+  });
+
+  it("a price said in the words counts, and a lower price is told", async () => {
+    const a = await pair("Runners", { "White 42": 1 }, 600_000);
+    const id = await saveSearch("White shoes up to 5,000", want("white shoes under 5000"));
+    const [saved] = await db.select().from(itemAlerts).where(eq(itemAlerts.id, id));
+    expect(saved).toMatchObject({ maxPriceSantim: 500_000, find: { q: "white shoes", f: "" } });
+    await sweep();
+    expect(await alertMessages()).toEqual([]);
+    await db.update(variants).set({ priceSantim: 480_000 }).where(eq(variants.productId, a.id));
+    await touch(a.id);
+    await sweep();
+    expect(await told()).toMatch(/ETB 4,800 \(was ETB 6,000\)/);
+  });
+
+  it("items on sale: told when one goes on sale, and again at the next sale, as a lower price", async () => {
+    const a = await pair("Runners", { "White 42": 1 }, 500_000);
+    const id = await saveSearch("Shoes on sale", want("shoes", { sale: true }));
+    await sweep();
+    expect(await alertMessages()).toEqual([]);
+    const price = async (priceSantim: number, wasPriceSantim: number | null) => {
+      await db.update(variants).set({ priceSantim, wasPriceSantim }).where(eq(variants.productId, a.id));
+      await touch(a.id);
+      await sweep();
+    };
+    await price(420_000, 500_000);
+    expect(await told()).toMatch(/Runners/);
+    expect(await alertMessages()).toHaveLength(1);
+    await price(500_000, null);
+    // As on another day: one message a day for each alert.
+    await db.execute(
+      sql`update item_alerts set last_message_at = now() - interval '2 days' where id = ${id}`,
+    );
+    await db.delete(outbox);
+    await price(400_000, 500_000);
+    const last = textOf((await alertMessages()).at(-1)!);
+    expect(last).toMatch(/ETB 4,000 \(was ETB 5,000\)/);
+    expect(last).not.toMatch(/Back in stock/);
+  });
+
+  it("a draft shown later, and an item in a shop that opens later, are new", async () => {
+    const d = await pair("Draft runners", { "White 46": 1 });
+    await db.update(products).set({ status: "draft", publishedAt: null }).where(eq(products.id, d.id));
+    await saveSearch("White shoes, size 46", want("white shoes size 46"));
+    await sweep();
+    expect(await alertMessages()).toEqual([]);
+    await db
+      .update(products)
+      .set({ status: "active", publishedAt: new Date(), updatedAt: sql`now()` })
+      .where(eq(products.id, d.id));
+    await sweep();
+    expect(await told()).toMatch(/Draft runners/);
+  });
+
+  it("an edit keeps it a search alert; the same one twice is the same one", async () => {
+    const id = await saveSearch("White shoes, size 46", want("white shoes", { f: "size:46" }));
+    const again = await save(buyer, "White shoes, size 46", { find: want("white shoes", { f: "size:46" }) });
+    expect(await json(again)).toEqual({ id });
+    const edit = await call(
+      `/v1/alerts/${id}`,
+      as(buyer, "PUT", { label: "White shoes, size 46", maxPrice: 3000, shopType: null, area: null }),
+    );
+    expect(edit.status).toBe(200);
+    const [row] = await db.select().from(itemAlerts).where(eq(itemAlerts.id, id));
+    expect(row).toMatchObject({ maxPriceSantim: 300_000, find: { q: "white shoes", f: "size:46" } });
+  });
+
+  it("an older alert beside it still matches its words as one phrase", async () => {
+    await save(other, "white shoes");
+    await saveSearch("White shoes", want("white shoes"));
+    await pair("Shoes, white", { "White 42": 1 });
+    await sweep();
+    const sent = await alertMessages();
+    expect(sent.map((m) => m.chatId)).toEqual([buyer.id]);
+  });
+
+  it("new rules of the search rewrite it, and what they newly find is not told", async () => {
+    await pair("Runners", { "White 46": 1 });
+    const id = await saveSearch("White shoes, size 46", want("white shoes size 46"));
+    // As if the old rules hadn't found it.
+    await db.delete(alertItems).where(eq(alertItems.alertId, id));
+    await db.execute(sql`update item_alerts set find = find || '{"v":0,"query":"''zzz''"}' where id = ${id}`);
+    await sweep();
+    expect(await alertMessages()).toEqual([]);
+    const [row] = await db.select().from(itemAlerts).where(eq(itemAlerts.id, id));
+    expect(row!.find).toMatchObject({ v: FIND_VERSION, q: "white shoes size 46" });
+    expect(row!.find!.query).toMatch(/46/);
+    expect(await db.select().from(alertItems).where(eq(alertItems.alertId, id))).toMatchObject([
+      { reason: "existing", qualifies: true },
+    ]);
+  });
+
+  it("nothing to look for is refused, and odd words break nothing", async () => {
+    expect((await save(buyer, "of the", { find: want("") })).status).toBe(422);
+    await saveSearch("odd", want("o'clock & (b | !c):* \\ <->"));
+    await pair("O'clock", { "White 42": 1 });
+    await sweep();
   });
 });
 
