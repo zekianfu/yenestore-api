@@ -1246,7 +1246,6 @@ async function remind(
   return owners.length ? 1 : 0;
 }
 
-/** Pauses an open shop whose paid time and grace have run out. Checked again under the lock. */
 /** A plan payment sent before the days of grace ran out, that staff haven't checked yet. */
 async function paymentWaiting(shopId: number, graceEndsAt: Date, conn: Conn): Promise<boolean> {
   const [waiting] = await conn
@@ -1270,6 +1269,7 @@ export async function planEnded(shop: BillingShop & { id: number }, conn: Conn =
   return cov.state === "ended" && !(await paymentWaiting(shop.id, cov.graceEndsAt, conn));
 }
 
+/** Pauses an open shop whose paid time and grace have run out. Checked again under the lock. */
 async function pauseForBilling(shopId: number, now: Date): Promise<boolean> {
   return db.transaction(async (tx: Tx) => {
     const [shop] = await tx.select().from(shops).where(eq(shops.id, shopId)).for("update");

@@ -264,9 +264,7 @@ export async function postToFollowers(
   if (!toFollowers && channels.length === 0)
     throw new ApiError(422, "validation_failed", "Choose where to send it.");
   if (toFollowers) await requireOn("follows");
-  if (shop.status !== "open" && shop.status !== "paused")
-    throw new ApiError(409, "conflict", "Your shop isn't open, so it can't post.");
-  if (channels.length) await needOpen(shop);
+  await needOpen(shop);
   const text = input.text
     .trim()
     .replace(/[ \t]+/g, " ")

@@ -264,7 +264,14 @@ describe("review fixes", () => {
 
   it("an open-again notice and a post on the same day are one message", async () => {
     await followers(1);
-    await db.update(shops).set({ status: "paused" }).where(eq(shops.id, s.shopId));
+    // Paused for an unpaid plan, or by Yene Store: no posts. Its owner's own break: yes.
+    for (const statusBy of ["billing", "platform"] as const) {
+      await db.update(shops).set({ status: "paused", statusBy }).where(eq(shops.id, s.shopId));
+      const no = await post("/v1/manage/bole-mobile/posts", owner, { text: "Back on Monday" });
+      expect(no.status).toBe(409);
+      if (statusBy === "billing") expect(no.body.error.message).toContain("its plan has ended");
+    }
+    await db.update(shops).set({ status: "paused", statusBy: "owner" }).where(eq(shops.id, s.shopId));
     await sweep(new Date(`${addisDay()}T06:00:00Z`));
     expect((await post("/v1/manage/bole-mobile/posts", owner, { text: "Back on Monday" })).status).toBe(201);
     await db.update(shops).set({ status: "open" }).where(eq(shops.id, s.shopId));
