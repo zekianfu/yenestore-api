@@ -12,7 +12,7 @@
  *   manage_bole-mobile_verify  its verified badge page (from a badge message)
  *   manage_bole-mobile_ads   its ads (Promote and My ads, from an ad message)
  *   manage_bole-mobile_requests  its buyer requests (cars, rentals, houses; from a request message)
- *   manage_bole-mobile_money | _day | _messages  its money, closing the day, the summaries (1 Jan)
+ *   manage_bole-mobile_money | _day | _messages | _page  its money, closing the day, the summaries, its page editor
  *   admin_r12               one shop request (from the staff alert)
  *   admin_p12               one payment to check (paywall staff alert)
  *   admin_a12               one ad to check (ads staff alert)
@@ -33,7 +33,7 @@ export type Entry =
       kind: "manage";
       code?: string;
       orderNumber?: number;
-      page?: "team" | "billing" | "verify" | "ads" | "requests" | "money" | "day" | "messages";
+      page?: "team" | "billing" | "verify" | "ads" | "requests" | "money" | "day" | "messages" | "page";
     }
   | { kind: "apply" }
   | { kind: "admin"; requestId?: number; paymentId?: number; adId?: number }
@@ -125,6 +125,7 @@ export function parseStartParam(raw: string | undefined): Entry {
     if (parts[2] === "ads") return { kind: "manage", code, page: "ads" };
     if (parts[2] === "requests") return { kind: "manage", code, page: "requests" };
     if (parts[2] === "money") return { kind: "manage", code, page: "money" };
+    if (parts[2] === "page") return { kind: "manage", code, page: "page" };
     if (parts[2] === "day") return { kind: "manage", code, page: "day" };
     if (parts[2] === "messages") return { kind: "manage", code, page: "messages" };
     const m = /^o([1-9]\d{0,8})$/.exec(parts[2]!);

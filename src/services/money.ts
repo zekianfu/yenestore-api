@@ -515,6 +515,7 @@ export async function entryList(
       what: x.what as "order" | "shop_sale" | "expense" | "sale" | "stock",
       id: n(x.id),
       day: String(x.day),
+      at: new Date(String(x.at)).toISOString(),
       santim: n(x.santim),
       category: (x.category as Category | null) ?? null,
       note: (x.note as string | null) ?? null,

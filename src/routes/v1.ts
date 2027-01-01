@@ -273,6 +273,7 @@ import {
   endComputers,
   loginAsked,
   myComputers,
+  pageToPhone,
   startLogin,
 } from "../services/computer";
 import {
@@ -1550,6 +1551,13 @@ v1.put("/manage/:code/page", async (c) => {
   const { version, ...doc } = await body(c, pageBody);
   await writeLimit(user.id);
   return c.json(await savePage(shopId, shop.type, user.id, version, doc));
+});
+
+v1.post("/manage/:code/page/phone", async (c) => {
+  const user = c.get("user");
+  const { shop } = await requireMember(user.id, codeParam(c), EDITORS);
+  await pageToPhone(user, shop);
+  return c.json({ sent: true });
 });
 
 v1.post("/manage/:code/page/publish", async (c) => {

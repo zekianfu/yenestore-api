@@ -61,6 +61,8 @@ const AM: Record<string, string> = {
   "The computer version is for people who run a shop.": "የኮምፒውተሩ ገጽ ሱቅ ለሚያስተዳድሩ ሰዎች ነው።",
   "That isn't the number on the computer. Make a new code there.":
     "ይህ በኮምፒውተሩ ላይ ያለው ቁጥር አይደለም። እዚያ አዲስ ኮድ ያውጡ።",
+  "Yene Store can't write to you yet. On your phone, open Yene Store, then Shop, then Shop page.":
+    "የኔ ስቶር ገና ሊጽፍልዎ አይችልም። በስልክዎ የኔ ስቶርን፣ ከዚያ ሱቅ፣ ከዚያ የሱቅ ገጽን ይክፈቱ።",
   "This computer was signed out.": "ይህ ኮምፒውተር ወጥቷል።",
   "Do this in Yene Store on your phone.": "ይህን በስልክዎ በየኔ ስቶር ውስጥ ያድርጉ።",
   "The computer version comes with a bigger plan.": "የኮምፒውተሩ ገጽ ከትልቅ ዕቅድ ጋር ይመጣል።",

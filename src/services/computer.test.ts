@@ -321,6 +321,20 @@ describe("products like a spreadsheet", () => {
   });
 });
 
+describe("see it on my phone", () => {
+  it("sends one button to the page editor", async () => {
+    await db.execute(sql`update users set can_message = false where id = ${owner.id}`);
+    expect((await call(owner, "POST", m("/page/phone"), {})).status).toBe(409);
+    await db.execute(sql`update users set can_message = true where id = ${owner.id}`);
+    expect((await call(owner, "POST", m("/page/phone"), {})).status).toBe(200);
+    await call(owner, "POST", m("/page/phone"), {});
+    const sent = await db.select().from(outbox);
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent[0]!.payload)).toContain("startapp=manage_kidus_page");
+    expect((await call(staff, "POST", m("/page/phone"), {})).status).toBe(403);
+  });
+});
+
 describe("yenestore.net/manage", () => {
   it("sends to the app's own address", async () => {
     for (const path of ["/manage", "/manage/money"]) {

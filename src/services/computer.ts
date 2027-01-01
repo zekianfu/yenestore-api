@@ -19,7 +19,7 @@ import { env } from "../env";
 import { ApiError } from "../lib/errors";
 import { both } from "../lib/say";
 import { issueSession, SESSION_MAX_SECONDS, type SessionClaims } from "../lib/session";
-import { computerLink } from "../lib/start-param";
+import { computerLink, manageLink } from "../lib/start-param";
 import { planAllowsTools } from "./billing";
 import { qrDataUrl } from "./manage-setup";
 import { queueMessage } from "./queue";
@@ -196,7 +196,8 @@ export function mayOpen(method: string, path: string): boolean {
     (path === "/v1/me" ||
       path === "/v1/kinds" ||
       path === "/v1/switches" ||
-      /^\/v1\/shops\/[^/]+(\/products.*|\/front\/[^/]+)?$/.test(path))
+      path === "/v1/verify-rules" ||
+      /^\/v1\/shops\/[^/]+(\/products.*|\/front\/[^/]+|\/follow)?$/.test(path))
   );
 }
 
@@ -255,4 +256,31 @@ export async function endComputers(userId: number, id?: number) {
         rows.map((r) => r.id),
       ),
     );
+}
+
+/** "See it on my phone": the bot sends a button that opens the shop page editor there. */
+export async function pageToPhone(
+  user: { id: number; canMessage: boolean },
+  shop: { name: string; code: string },
+) {
+  if (!user.canMessage)
+    throw new ApiError(
+      409,
+      "conflict",
+      "Yene Store can't write to you yet. On your phone, open Yene Store, then Shop, then Shop page.",
+    );
+  await queueMessage(db, {
+    chatId: user.id,
+    text: both(`The page of ${shop.name}, as you have it now.`, `የ${shop.name} ገጽ፣ አሁን እንዳዘጋጁት።`),
+    buttons: [
+      [
+        {
+          text: both("See it", "ይመልከቱት"),
+          url: `${manageLink(env.TELEGRAM_BOT_USERNAME, shop.code)}_page`,
+        },
+      ],
+    ],
+    // One a minute is plenty, however often the button is pressed.
+    dedupeKey: `pagephone${user.id}:${shop.code}:${Math.floor(Date.now() / 60_000)}`,
+  });
 }
