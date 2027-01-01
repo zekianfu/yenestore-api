@@ -310,9 +310,48 @@ describe("stock arriving", () => {
     expect(back!.costSantim).toBe(100_000);
     expect((await call(owner, "DELETE", m(`/entries/${e!.id}`))).status).toBe(404);
   });
+
+  it("keeps the cost of goods that came later at the same price", async () => {
+    const arrive = () =>
+      call(owner, "POST", m("/stock/arrived"), {
+        variantId: s.variants[0],
+        qty: 10,
+        unitCostSantim: 120_000,
+        paidWith: "cash",
+      });
+    const cost = async () =>
+      (await db.select().from(variants).where(eq(variants.id, s.variants[0]!)))[0]!.costSantim;
+    await call(owner, "PUT", m("/stock/costs"), { costs: [{ variantId: s.variants[0], costSantim: null }] });
+    await arrive();
+    await arrive();
+    const [first, second] = await db.select().from(moneyEntries).orderBy(moneyEntries.id);
+    await call(owner, "DELETE", m(`/entries/${first!.id}`));
+    expect(await cost()).toBe(120_000);
+    await db
+      .update(moneyEntries)
+      .set({ voidedAt: null, voidedBy: null })
+      .where(eq(moneyEntries.id, first!.id));
+    // The other way round: the later goods go first, then the first ones with their cost.
+    await call(owner, "DELETE", m(`/entries/${second!.id}`));
+    expect(await cost()).toBe(120_000);
+    await call(owner, "DELETE", m(`/entries/${first!.id}`));
+    expect(await cost()).toBeNull();
+  });
 });
 
 describe("saving again after a lost answer", () => {
+  it("doesn't say a credit sale is saved when it stands on somebody else", async () => {
+    const on = (person: object) =>
+      call(owner, "POST", m("/sales"), {
+        ...sale({ cashSantim: 0, creditSantim: 200_000, person }),
+        clientKey: "credit-sale-key-1",
+      });
+    const first = await on({ name: "Hana  Tadesse" });
+    expect(first.status, JSON.stringify(first.body)).toBeLessThan(300);
+    expect((await on({ name: "Hana Tadesse" })).body.id).toBe(first.body.id);
+    expect((await on({ name: "Sara Kebede" })).status).toBe(409);
+  });
+
   it("writes goods, an expense, a debt and a payment once", async () => {
     const twice = async (path: string, body: object) => {
       const same = { ...body, clientKey: `form-key-${++key}-00000000` };

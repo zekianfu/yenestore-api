@@ -7,6 +7,7 @@ import { db, type Tx } from "../db";
 import {
   auditLog,
   creditMoves,
+  creditPeople,
   dayClosings,
   moneyEntries,
   orders,
@@ -20,10 +21,11 @@ import {
 import { inShop, type ShopId } from "../db/scope";
 import { ApiError } from "../lib/errors";
 import { both } from "../lib/say";
+import { normalizeEtPhone } from "../lib/text";
 import { env } from "../env";
 import { manageLink } from "../lib/start-param";
 import { addisToday } from "./admin-reports";
-import { personFor, voidGiven, type PersonRef } from "./credit";
+import { cleanName, personFor, voidGiven, type PersonRef } from "./credit";
 import { kindOf } from "./kinds";
 import { moneySettings } from "./money";
 import { lowItems, type LowLine } from "./orders";
@@ -47,6 +49,23 @@ export interface SaleInput {
   dueDay?: string | null;
 }
 
+/** Whether the saved sale's credit stands on the person named now. */
+async function samePerson(conn: Tx | typeof db, shopId: ShopId, saleId: number, ref?: PersonRef | null) {
+  const [p] = await conn
+    .select({ id: creditPeople.id, name: creditPeople.name, phone: creditPeople.phone })
+    .from(creditMoves)
+    .innerJoin(
+      creditPeople,
+      and(eq(creditPeople.shopId, creditMoves.shopId), eq(creditPeople.id, creditMoves.personId)),
+    )
+    .where(inShop(creditMoves.shopId, shopId, eq(creditMoves.saleId, saleId)))
+    .limit(1);
+  if (!p || !ref) return !p;
+  if ("id" in ref) return p.id === ref.id;
+  const phone = ref.phone?.trim();
+  return phone ? p.phone === normalizeEtPhone(phone) : p.name === cleanName(ref.name);
+}
+
 export async function sell(shop: Shop, shopId: ShopId, actorId: number, input: SaleInput) {
   // The same item tapped twice is one line.
   const wanted = new Map<number, number>();
@@ -63,7 +82,8 @@ export async function sell(shop: Shop, shopId: ShopId, actorId: number, input: S
       s.totalSantim !== input.totalSantim ||
       s.cashSantim !== input.cashSantim ||
       s.telebirrSantim !== input.telebirrSantim ||
-      s.creditSantim !== input.creditSantim
+      s.creditSantim !== input.creditSantim ||
+      (s.creditSantim > 0 && !(await samePerson(conn, shopId, s.id, input.person)))
     )
       throw new ApiError(
         409,

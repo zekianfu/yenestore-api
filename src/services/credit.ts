@@ -195,6 +195,8 @@ export async function creditPerson(shopId: ShopId, id: number) {
 
 export type PersonRef = { id: number } | { name: string; phone?: string | null };
 
+export const cleanName = (name: string) => name.trim().replace(/\s+/g, " ").slice(0, 80);
+
 /** The person, found by phone if they are in the book already, or added. Locked for the caller. */
 export async function personFor(tx: Tx, shopId: ShopId, actorId: number, ref: PersonRef): Promise<number> {
   if ("id" in ref) {
@@ -206,7 +208,7 @@ export async function personFor(tx: Tx, shopId: ShopId, actorId: number, ref: Pe
     if (!p) throw new ApiError(404, "not_found", "This person isn't in your credit book.");
     return p.id;
   }
-  const name = ref.name.trim().replace(/\s+/g, " ").slice(0, 80);
+  const name = cleanName(ref.name);
   if (name.length < 2) throw bad("name", "Write the person's name.");
   const typed = ref.phone?.trim();
   const phone = typed ? normalizeEtPhone(typed) : null;

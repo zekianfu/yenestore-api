@@ -395,6 +395,12 @@ export async function voidEntry(shopId: ShopId, actorId: number, id: number, sto
     if (!e) throw new ApiError(404, "not_found", "This entry was already taken back.");
     // Goods written in as arrived leave the stock again, as far as they are still there.
     if (e.variantId !== null && e.qty !== null) {
+      // The item before its stock, the order goods arrive in, so the two can't block each other.
+      await tx
+        .select({ id: variants.id })
+        .from(variants)
+        .where(inShop(variants.shopId, shopId, eq(variants.id, e.variantId)))
+        .for("no key update");
       const back = await tx
         .update(variantStock)
         .set({ onHand: sql`${variantStock.onHand} - ${e.qty}`, updatedAt: sql`now()` })
@@ -413,8 +419,15 @@ export async function voidEntry(shopId: ShopId, actorId: number, id: number, sto
           "conflict",
           "Some of these were already sold, so this can't be taken back. Change the stock on the item instead.",
         );
-      // The cost goes back too, unless it was changed again since.
-      if (e.costAfter !== null)
+      // The cost goes back too, unless it was changed again since, or goods that came later and
+      // are still there share it (the same cost twice looks unchanged).
+      const [later] = await tx.execute<{ n: number }>(sql`
+        select (select count(*) from ${auditLog} where shop_id = ${shopId}
+            and action = 'money.stock_arrived' and target = ${`variant:${e.variantId}`}
+            and created_at > (select created_at from ${moneyEntries} where id = ${e.id}))::int
+          - (select count(*) from ${moneyEntries} where shop_id = ${shopId} and kind = 'stock'
+            and variant_id = ${e.variantId} and id > ${e.id} and voided_at is not null)::int as n`);
+      if (e.costAfter !== null && later!.n <= 0)
         await tx
           .update(variants)
           .set({ costSantim: e.costBefore })
