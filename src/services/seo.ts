@@ -6,14 +6,15 @@
  * A shop whose owner turned off "Show my shop on Google" still has its page for people with the
  * link, but the page asks search engines not to list it and the sitemap leaves it out.
  */
-import { and, asc, desc, eq, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { db } from "../db";
 import { auditLog, productPhotos, products, shopCodes, shops, variants } from "../db/schema";
 import { trustedShopId, type ShopId } from "../db/scope";
 import { ApiError } from "../lib/errors";
+import { adsShowing, homeBanners, listingAds } from "./ads";
 import { getProduct, listProducts } from "./catalogue";
 import { allKinds, kindOf } from "./kinds";
-import { bestCards } from "./marketplace";
+import { bestCards, productCards } from "./marketplace";
 import { ratingOf } from "./reviews";
 import { mediaUrl } from "./storage";
 import { isOn } from "./switches";
@@ -167,6 +168,156 @@ export async function webStats() {
   return { shops: row?.n ?? 0, items: await sitemapItemCount() };
 }
 
+// ── Products and Shops pages (owner, 1 Jan: website-2027-01-01) ─
+
+export const WEB_PRODUCTS_PER_PAGE = 48;
+export const WEB_SHOPS_PER_PAGE = 30;
+
+export interface WebKind {
+  key: string;
+  /** Its place in the address: car_rental → /products/car-rental. */
+  slug: string;
+  en: string;
+  am: string;
+  mode: "order" | "ask";
+  shops: number;
+  items: number;
+}
+
+/** Each kind with its open, listed shops and items on sale, in the admin's order. Empty while the marketplace is off. */
+export async function webKindCounts(): Promise<WebKind[]> {
+  if (!(await isOn("marketplace"))) return [];
+  const [kinds, shopRows, itemRows] = await Promise.all([
+    allKinds(),
+    db
+      .select({ type: shops.type, n: sql<number>`count(*)::int` })
+      .from(shops)
+      .where(listedOpen)
+      .groupBy(shops.type),
+    db
+      .select({ type: shops.type, n: sql<number>`count(*)::int` })
+      .from(products)
+      .innerJoin(shops, eq(shops.id, products.shopId))
+      .where(and(listedOpen, eq(products.status, "active"), onSale))
+      .groupBy(shops.type),
+  ]);
+  const count = (rows: { type: string; n: number }[], key: string) =>
+    rows.find((r) => r.type === key)?.n ?? 0;
+  return kinds.map((k) => ({
+    key: k.key,
+    slug: k.key.replaceAll("_", "-"),
+    en: k.nameEn,
+    am: k.nameAm,
+    mode: k.mode,
+    shops: count(shopRows, k.key),
+    items: count(itemRows, k.key),
+  }));
+}
+
+/** One page of items on sale in open, listed shops, newest first. */
+export async function webProducts(type: string | null, page: number) {
+  if (!(await isOn("marketplace"))) return [];
+  const ids = await db
+    .select({ id: products.id })
+    .from(products)
+    .innerJoin(shops, eq(shops.id, products.shopId))
+    .where(and(listedOpen, eq(products.status, "active"), onSale, type ? eq(shops.type, type) : undefined))
+    .orderBy(desc(products.id))
+    .limit(WEB_PRODUCTS_PER_PAGE)
+    .offset((page - 1) * WEB_PRODUCTS_PER_PAGE);
+  if (ids.length === 0) return [];
+  return productCards(
+    inArray(
+      products.id,
+      ids.map((r) => r.id),
+    ),
+    [desc(products.id)],
+    WEB_PRODUCTS_PER_PAGE,
+  );
+}
+
+/** One page of open, listed shops, most reviewed first, each with up to three of its newest photos. */
+export async function webShops(type: string | null, page: number) {
+  if (!(await isOn("marketplace"))) return [];
+  const rows = await db
+    .select({
+      code: shops.code,
+      name: shops.name,
+      type: shops.type,
+      logoUrl: shops.logoUrl,
+      area: shops.area,
+      city: shops.city,
+      ratingCount: shops.ratingCount,
+      ratingTotal: shops.ratingTotal,
+      verifiedAt: shops.verifiedAt,
+      // "shops"."id" written out: in a query on one table a column goes in as plain "id", which
+      // inside here would be the product's.
+      photos: sql<string[]>`array(
+        select f.url from ${products} p
+        cross join lateral (select ph.url from ${productPhotos} ph
+          where ph.shop_id = p.shop_id and ph.product_id = p.id order by ph.sort, ph.id limit 1) f
+        where p.shop_id = "shops"."id" and p.status = 'active'
+        order by p.id desc limit 3)`,
+    })
+    .from(shops)
+    .where(and(listedOpen, type ? eq(shops.type, type) : undefined))
+    .orderBy(desc(shops.ratingCount), desc(shops.id))
+    .limit(WEB_SHOPS_PER_PAGE)
+    .offset((page - 1) * WEB_SHOPS_PER_PAGE);
+  const [kinds, seals] = await Promise.all([allKinds(), isOn("verified")]);
+  return rows.map((s) => {
+    const kind = kinds.find((k) => k.key === s.type);
+    return {
+      code: s.code,
+      name: s.name,
+      logo: mediaUrl(s.logoUrl),
+      area: s.area,
+      city: s.city,
+      rating: ratingOf(s),
+      verified: seals && s.verifiedAt !== null,
+      kindName: { en: kind?.nameEn ?? "", am: kind?.nameAm ?? "" },
+      photos: s.photos.map((u) => mediaUrl(u)).filter((u): u is string => u !== null),
+    };
+  });
+}
+
+/**
+ * The home banners running now, for the website too: only while ads show in the app, and only of
+ * shops that let search engines list them. Nobody is signed in here, so nothing is counted: a
+ * shop's "Saw it" stays people in the app.
+ */
+export async function webBanners() {
+  if (!(await adsShowing())) return [];
+  const rows = await homeBanners();
+  const codes = rows.map((r) => r.shopCode).filter((c): c is string => c !== null);
+  const listed = codes.length
+    ? await db
+        .select({ code: shops.code })
+        .from(shops)
+        .where(and(listedOpen, inArray(shops.code, codes)))
+    : [];
+  return rows.filter((r) => r.pictureUrl && (!r.shopCode || listed.some((l) => l.code === r.shopCode)));
+}
+
+/** One paid card for the top of the Products page (of this kind, when one is picked), or null. */
+export async function webListingAd(type: string | null) {
+  if (!(await adsShowing())) return null;
+  for (const ad of await listingAds()) {
+    if (!ad.shopId || (type && ad.shopType !== type)) continue;
+    const [card] = await bestCards(
+      and(
+        listedOpen,
+        ad.productPublicId ? eq(products.publicId, ad.productPublicId) : eq(products.shopId, ad.shopId),
+      ),
+      { newest: true },
+      1,
+      true,
+    );
+    if (card) return card;
+  }
+  return null;
+}
+
 /**
  * A code an open shop used before it changed its code: the shop's code now (null: not an old
  * code of an open shop). Old links then move to the new address instead of breaking.
@@ -188,7 +339,7 @@ export const SITEMAP_PAGE = 20_000;
 const onSale = sql`exists (select 1 from ${variants} v
   where v.shop_id = ${products.shopId} and v.product_id = ${products.id} and v.active)`;
 /** Codes whose address is one of our own pages (/about, /health, ...): never listed as a shop. */
-const OWN_PAGES = ["about", "apply", "health", "telegram"];
+const OWN_PAGES = ["about", "apply", "health", "products", "shops", "telegram"];
 const listedOpen = and(
   eq(shops.status, "open"),
   eq(shops.searchListed, true),

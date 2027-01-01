@@ -10,45 +10,57 @@ import {
   applyPage,
   busyPage,
   homePage,
+  listPath,
   type HomeData,
   itemGonePage,
   itemPage,
   llmsTxt,
   markSvg,
   notFoundPage,
+  productsPage,
   robotsTxt,
   shopPage,
+  shopsPage,
   sitemapIndex,
   urlSet,
   type Hl,
+  type ListKind,
   type Page,
   type PageCtx,
 } from "../lib/web-pages";
 import {
   SITEMAP_PAGE,
+  WEB_PRODUCTS_PER_PAGE,
+  WEB_SHOPS_PER_PAGE,
   itemPhotoKey,
   currentCode,
   sitemapItemCount,
   sitemapItems,
   sitemapShops,
+  webBanners,
   webFeaturedShops,
+  webKindCounts,
   webKinds,
+  webListingAd,
   webNewItems,
   webStats,
   webItem,
+  webProducts,
   webShop,
   webShopItems,
+  webShops,
 } from "../services/seo";
 import { shareImageUrl } from "../services/share";
 
 /**
- * The public site at the short-link address (yenestore.net): /, /about, /apply, /<shop> and
- * /<shop>/<item>, plus robots.txt, the sitemaps and llms.txt (owner, 27 Dec: SEO and AI search).
+ * The public site at the short-link address (yenestore.net): /, /products, /shops (each with a page
+ * per kind: /products/cars), /about, /apply, /<shop> and /<shop>/<item>, plus robots.txt, the sitemaps and llms.txt (owner, 27 Dec: SEO and AI search).
  *
  * - Everyone gets the same page for an address and language, people and search engines alike, ending in "Open in Telegram"
  *   (no redirect: Google treats a page that only sends people on as a redirect, and treats
  *   different pages for bots and people as cloaking).
- * - Buttons only ever lead to the Telegram app (tg://resolve?domain=<our bot>), telegram.org's
+ * - Buttons only ever lead to the Telegram app (tg://resolve?domain=<our bot>, or the Telegram
+ *   address staff gave an ad that isn't a shop's), telegram.org's
  *   download page, or our own pages, built from values checked here
  *   or read from the database; nothing in the address can name another site.
  * - A shop buyers can't see (paused, closed, not open yet) and an item not on sale get exactly the
@@ -161,11 +173,12 @@ const notFound = (c: Context) => notFoundPage(ctxOf(c), yeneImage());
 
 /** The home page: best-rated shops, new items, real photos for the big pictures, kinds and counts. */
 async function homeData(): Promise<HomeData> {
-  const [shops, items, kinds, stats] = await Promise.all([
+  const [shops, items, kinds, stats, banners] = await Promise.all([
     webFeaturedShops(),
     webNewItems(8),
     webKinds(),
     webStats(),
+    webBanners(),
   ]);
   // The big pictures: the best-rated shop's photos first, then new items' photos; each item once.
   const top = shops[0] ? await webShop(shops[0].code) : null;
@@ -178,8 +191,42 @@ async function homeData(): Promise<HomeData> {
     seen.add(i.publicId);
     return true;
   });
-  return { shops, items, pictures: pictures.slice(0, 3), kinds, stats };
+  return { shops, items, pictures: pictures.slice(0, 3), kinds, stats, banners };
 }
+
+/** /products and /shops, all of them or one kind; a kind or page that isn't there is not found. */
+async function listAnswer(c: Context, what: ListKind, slug: string | null, page: number): Promise<Page> {
+  const all = await webKindCounts();
+  const kind = slug === null ? null : (all.find((k) => k.slug === slug) ?? null);
+  if (slug !== null && !kind) return notFound(c);
+  const counts = kind ?? {
+    shops: all.reduce((n, k) => n + k.shops, 0),
+    items: all.reduce((n, k) => n + k.items, 0),
+  };
+  const per = what === "products" ? WEB_PRODUCTS_PER_PAGE : WEB_SHOPS_PER_PAGE;
+  const pages = Math.max(1, Math.ceil((what === "products" ? counts.items : counts.shops) / per));
+  if (page > pages) return notFound(c);
+  const list = {
+    kinds: all.filter((k) => (what === "products" ? k.items : k.shops) > 0),
+    kind,
+    page,
+    pages,
+    counts,
+  };
+  const type = kind?.key ?? null;
+  if (what === "shops")
+    return shopsPage(ctxOf(c), { ...list, shops: await webShops(type, page) }, yeneImage());
+  // Ads only on the first page, and the wide ones only where every kind is shown.
+  const [items, ad, banners] = await Promise.all([
+    webProducts(type, page),
+    page === 1 ? webListingAd(type) : null,
+    page === 1 && !kind ? webBanners() : [],
+  ]);
+  return productsPage(ctxOf(c), { ...list, items, ad, banners }, yeneImage());
+}
+
+const serveList = (c: Context, what: ListKind, slug: string | null = null, page = 1) =>
+  serve(c, listPath(what, slug, page), () => listAnswer(c, what, slug, page), "");
 
 /** A shop's old code moves to its current one (same page, same language); otherwise not found. */
 async function missing(c: Context, code: string, rest = ""): Promise<Page> {
@@ -262,11 +309,17 @@ async function sitemapFile(name: string): Promise<string | null> {
   if (name === "sitemap.xml") {
     body = sitemapIndex(b, await itemPages());
   } else if (name === "sitemap-pages.xml") {
-    const shopRows = await sitemapShops();
+    const [shopRows, kinds] = await Promise.all([sitemapShops(), webKindCounts()]);
+    const withItems = kinds.filter((k) => k.items > 0);
+    const withShops = kinds.filter((k) => k.shops > 0);
     body = urlSet(b, [
       { path: "/" },
       { path: "/about" },
       { path: "/apply" },
+      ...(withItems.length ? [{ path: "/products" }] : []),
+      ...withItems.map((k) => ({ path: `/products/${k.slug}` })),
+      ...(withShops.length ? [{ path: "/shops" }] : []),
+      ...withShops.map((k) => ({ path: `/shops/${k.slug}` })),
       ...shopRows.map((s) => ({ path: `/${s.code}`, updatedAt: s.updatedAt })),
     ]);
   } else {
@@ -315,11 +368,21 @@ export function mountShortLinks(app: Hono) {
   app.get("/about", (c) => serve(c, "/about", async () => aboutPage(ctxOf(c), yeneImage()), null));
   app.get("/apply", (c) => serve(c, "/apply", async () => applyPage(ctxOf(c), yeneImage()), null));
 
+  for (const what of ["products", "shops"] as const) {
+    app.get(`/${what}`, (c) => serveList(c, what));
+    app.get(`/${what}/:page{[1-9][0-9]{0,3}}`, (c) => serveList(c, what, null, Number(c.req.param("page"))));
+    app.get(`/${what}/:kind{[a-z][a-z0-9-]{0,23}}`, (c) => serveList(c, what, c.req.param("kind")));
+    app.get(`/${what}/:kind{[a-z][a-z0-9-]{0,23}}/:page{[1-9][0-9]{0,3}}`, (c) =>
+      serveList(c, what, c.req.param("kind"), Number(c.req.param("page"))),
+    );
+  }
+
   app.get("/:code{[A-Za-z][A-Za-z0-9-]{2,40}}", (c) => {
     const code = c.req.param("code").toLowerCase();
     if (code === "telegram" || code === "health") return c.notFound();
     if (code === "apply") return serve(c, "/apply", async () => applyPage(ctxOf(c), yeneImage()), null);
     if (code === "about") return serve(c, "/about", async () => aboutPage(ctxOf(c), yeneImage()), null);
+    if (code === "products" || code === "shops") return serveList(c, code);
     if (!SHOP_CODE_RE.test(code)) return send(c, notFound(c));
     return serve(c, `/${code}`, () => shopAnswer(c, code), code);
   });

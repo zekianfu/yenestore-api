@@ -2,7 +2,17 @@ import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app";
 import { db } from "../db";
-import { auditLog, platformStaff, products, shopCodes, shopMembers, shops, variants } from "../db/schema";
+import {
+  ads,
+  auditLog,
+  platformStaff,
+  productPhotos,
+  products,
+  shopCodes,
+  shopMembers,
+  shops,
+  variants,
+} from "../db/schema";
 import { bearer, makeShop, makeUser, resetDb, type TestShop } from "../test/fixtures";
 import { setSwitch } from "../services/switches";
 import type { User } from "../services/users";
@@ -367,6 +377,181 @@ describe("web pages", () => {
     // Another address still gets the page, and a page kept from a minute ago costs nothing.
     expect((await get("/bole-mobile", { from: "10.200.0.2" })).status).toBe(200);
     expect((await get("/bole-mobile", { from })).status).toBe(200);
+  });
+});
+
+describe("menu, Products, Shops and ads", () => {
+  const addItem = async (n: number) => {
+    const [p] = await db
+      .insert(products)
+      .values({
+        shopId: bole.shopId,
+        publicId: `Zz${String(n).padStart(4, "0")}`,
+        name: `Case ${n}`,
+        status: "active",
+        searchText: "case",
+      })
+      .returning();
+    await db.insert(variants).values({ shopId: bole.shopId, productId: p!.id, priceSantim: 10_000 });
+  };
+  const ad = (v: Partial<typeof ads.$inferInsert>) =>
+    db.insert(ads).values({
+      place: "banner",
+      shopId: bole.shopId,
+      pictureKey: "https://media.example/ad.jpg",
+      days: 7,
+      minutes: 10_080,
+      priceSantim: 0,
+      status: "approved",
+      startsAt: new Date(Date.now() - 60_000),
+      endsAt: new Date(Date.now() + 86_400_000),
+      createdBy: owner.id,
+      ...v,
+    });
+  const adsOn = async (on = true) => {
+    const admin = await makeUser();
+    await db.insert(platformStaff).values({ userId: admin.id, role: "super_admin" });
+    await setSwitch(admin.id, "ads", on, null);
+  };
+
+  it("every page has the menu, which opens without scripts", async () => {
+    for (const path of ["/", "/products", "/shops", "/apply", "/bole-mobile"]) {
+      const { html } = await page(path);
+      const menu = /<nav class="main"[\s\S]*?<\/nav>/.exec(html)![0];
+      for (const to of ["/products", "/shops", "/apply", "/about"]) expect(hrefs(menu)).toContain(BASE + to);
+      expect(telegram(menu)).toContain("tg://resolve?domain=yenestorebot&startapp");
+      expect(menu).toContain("<details");
+    }
+    expect((await page("/shops?hl=am")).html).toContain(`href="${BASE}/products?hl=am"`);
+  });
+
+  it("Products lists items with their shops, and a page per kind made for searches", async () => {
+    const { r, html } = await page("/products");
+    expect(r.status).toBe(200);
+    expect(html).toContain("1 item from 1 shop. Pay when it arrives.");
+    expect(hrefs(html)).toContain(`${BASE}/bole-mobile/${bole.productPublicIds[0]}`);
+    expect(hrefs(html)).toContain(`${BASE}/products/phones`);
+    // A kind with nothing on sale is not offered.
+    expect(hrefs(html)).not.toContain(`${BASE}/products/cars`);
+    await db.update(shops).set({ type: "car_rental" }).where(eq(shops.id, bole.shopId));
+    clearSiteCache();
+    const kind = await page("/products/car-rental");
+    expect(title(kind.html)).toBe("Car rental in Ethiopia, with prices | Yene Store");
+    expect(canonical(kind.html)).toBe(`${BASE}/products/car-rental`);
+    expect(kind.html).toContain("Ask the seller directly in Telegram.");
+    expect(kind.html).toContain('content="index, follow');
+    const list = data(kind.html).find((d) => d["@type"] === "CollectionPage");
+    expect(list.mainEntity.itemListElement[0]).toMatchObject({ position: 1, name: "iPhone 13" });
+    const sitemap = await (await get("/sitemap-pages.xml")).text();
+    for (const x of ["/products", "/products/car-rental", "/shops", "/shops/car-rental"])
+      expect(sitemap).toContain(`<loc>${BASE}${x}</loc>`);
+    expect(sitemap).not.toContain("/products/cars");
+  });
+
+  it("an empty kind stays out of searches; a made-up kind or page is not found", async () => {
+    const empty = await page("/products/cars");
+    expect(empty.r.status).toBe(200);
+    expect(empty.html).toContain("No items on sale yet.");
+    expect(empty.html).toContain('content="noindex, follow"');
+    for (const path of ["/products/nope", "/products/2", "/products/phones/2", "/shops/2", "/products/0"])
+      expect((await get(path)).status).toBe(404);
+  });
+
+  it("long lists come in pages that don't overlap", async () => {
+    for (let n = 1; n <= 50; n++) await addItem(n);
+    const first = await page("/products");
+    const second = await page("/products/2");
+    const cards = (h: string) => [...h.matchAll(/class="nm">([^<]*)</g)].map((m) => m[1]!);
+    expect(cards(first.html)).toHaveLength(48);
+    expect(cards(second.html)).toEqual(["Case 2", "Case 1", "iPhone 13"]);
+    expect(hrefs(first.html)).toContain(`${BASE}/products/2`);
+    expect(canonical(second.html)).toBe(`${BASE}/products/2`);
+    expect((await get("/products/3")).status).toBe(404);
+  });
+
+  it("hidden shops, closed shops and the marketplace switch are respected", async () => {
+    await db.update(shops).set({ searchListed: false }).where(eq(shops.id, bole.shopId));
+    for (const path of ["/products", "/shops", "/products/phones"]) {
+      const { html } = await page(path);
+      expect(html).not.toContain("iPhone 13");
+      expect(html).not.toContain("Peace phone");
+    }
+    await db.update(shops).set({ searchListed: true, status: "paused" }).where(eq(shops.id, bole.shopId));
+    clearSiteCache();
+    expect((await page("/shops")).html).not.toContain("Peace phone");
+    await db.update(shops).set({ status: "open" }).where(eq(shops.id, bole.shopId));
+    const admin = await makeUser();
+    await db.insert(platformStaff).values({ userId: admin.id, role: "super_admin" });
+    await setSwitch(admin.id, "marketplace", false, null);
+    clearSiteCache();
+    expect((await page("/shops")).html).not.toContain("Peace phone");
+    expect((await page("/products")).html).not.toContain("iPhone 13");
+  });
+
+  it("Shops lists open shops with their kind and place", async () => {
+    const { html } = await page("/shops/phones");
+    expect(html).toContain("1 shop open now.");
+    expect(html).toContain("Phones · Bole");
+    expect(title(html)).toBe("Phones: shops in Ethiopia | Yene Store");
+  });
+
+  it("each shop's card shows its own photos", async () => {
+    const other = await makeShop("hana-bags", owner, [{ name: "Tote", priceSantim: 120_000, stock: 1 }]);
+    for (const [shop, url] of [
+      [bole, "https://media.example/phone.jpg"],
+      [other, "https://media.example/tote.jpg"],
+    ] as const) {
+      const [p] = await db.select().from(products).where(eq(products.shopId, shop.shopId));
+      await db.insert(productPhotos).values({ shopId: shop.shopId, productId: p!.id, url, sort: 0 });
+    }
+    const { html } = await page("/shops");
+    const card = (code: string) =>
+      html
+        .split('<a class="sc"')
+        .slice(1)
+        .find((x) => x.includes(`/${code}"`))!;
+    expect(card("bole-mobile")).toContain("phone.jpg");
+    expect(card("bole-mobile")).not.toContain("tote.jpg");
+    expect(card("hana-bags")).toContain("tote.jpg");
+  });
+
+  it("running ads show on the home page, always marked, and only while ads are on", async () => {
+    await ad({});
+    await adsOn(false);
+    expect((await page("/")).html).not.toContain('class="panel ads"');
+    await adsOn();
+    clearSiteCache();
+    const { html } = await page("/");
+    const section = /<section class="panel ads">[\s\S]*?<\/section>/.exec(html)![0];
+    expect(section).toContain("<b>Ad</b>Peace phone");
+    expect(hrefs(section)).toContain(`${BASE}/bole-mobile`);
+    expect(html).toContain("<b>06</b> / 06");
+    // A shop that keeps itself off search engines isn't shown here either.
+    await db.update(shops).set({ searchListed: false }).where(eq(shops.id, bole.shopId));
+    clearSiteCache();
+    expect((await page("/")).html).not.toContain('class="panel ads"');
+  });
+
+  it("an ad that isn't a shop's opens in the Telegram app, never in the browser", async () => {
+    await adsOn();
+    await ad({ shopId: null, sponsor: "Habesha Coffee", linkUrl: "https://t.me/habeshacoffee?start=yene" });
+    await ad({ shopId: null, sponsor: "No link", linkUrl: null });
+    const { html } = await page("/");
+    expect(telegram(html)).toContain("tg://resolve?domain=habeshacoffee&start=yene");
+    expect(hrefs(html).filter((h) => h.startsWith("https://t.me"))).toEqual([]);
+  });
+
+  it("a paid item comes first on Products, marked, and only once", async () => {
+    await addItem(1);
+    await adsOn();
+    await ad({ place: "listing", pictureKey: null });
+    const { html } = await page("/products");
+    const cards = [...html.matchAll(/<a class="card"[\s\S]*?<\/a>/g)].map((m) => m[0]);
+    expect(cards).toHaveLength(2);
+    // The shop's newest item in stock: "Case 1" has no stock.
+    expect(cards[0]).toContain("iPhone 13");
+    expect(cards[0]).toContain('class="adtag">Ad<');
+    expect(cards[1]).not.toContain("adtag");
   });
 });
 

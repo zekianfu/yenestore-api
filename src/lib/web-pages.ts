@@ -185,6 +185,21 @@ const W = {
     am: "የኔ ስቶር በኢትዮጵያ ላሉ ሱቆች በቴሌግራም ውስጥ የሚሠራ ገበያ ነው። እያንዳንዱ ሱቅ የራሱ ሊንክ አለው፤ ገዢዎች በጥቂት ንክኪዎች ያዝዛሉ፣ ትዕዛዙ ሲደርስ በጥሬ ገንዘብ ይከፍላሉ።",
   },
   faq: { en: "Questions", am: "ጥያቄዎች" },
+  menu: { en: "Menu", am: "ምናሌ" },
+  products: { en: "Products", am: "ዕቃዎች" },
+  shops: { en: "Shops", am: "ሱቆች" },
+  openNow: { en: "Open now", am: "አሁን ክፈት" },
+  openNowTelegram: { en: "Open now in Telegram", am: "አሁን በቴሌግራም ክፈት" },
+  menuNote: { en: "Nothing to install. Pay when it arrives.", am: "ምንም መጫን አያስፈልግም። ሲደርስ ይክፈሉ።" },
+  adsA: { en: "In shops", am: "በሱቆች" },
+  adsB: { en: "today.", am: "ዛሬ።" },
+  ad: { en: "Ad", am: "ማስታወቂያ" },
+  adsPay: { en: "Shops pay to show here.", am: "ሱቆች እዚህ ለመታየት ይከፍላሉ።" },
+  adsShow: { en: "Show your shop here", am: "ሱቅዎን እዚህ ያሳዩ" },
+  all: { en: "All", am: "ሁሉም" },
+  noShops: { en: "No shops here yet.", am: "እስካሁን እዚህ ሱቅ የለም።" },
+  newer: { en: "Previous page", am: "ያለፈው ገጽ" },
+  older: { en: "Next page", am: "ቀጣይ ገጽ" },
 } as const;
 
 /** The About page's questions: also its FAQPage data and part of llms.txt. Facts only. */
@@ -347,7 +362,7 @@ img{display:block;max-width:100%}
 .brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:700;font-size:18px;letter-spacing:-.01em;white-space:nowrap}
 .top nav{margin-left:auto;display:flex;align-items:center;gap:16px;font-size:15px}
 .pill{background:var(--ink);color:#fff;padding:8px 16px;border-radius:999px;font-weight:600;font-size:15px;white-space:nowrap}
-@media(max-width:560px){.top .pill{display:none}.brand span{font-size:17px}}
+@media(max-width:560px){.brand span{font-size:17px}.top .pill{padding:8px 14px}}
 main{display:block}
 main.page{max-width:1120px;margin:0 auto;padding:28px 24px 72px}
 h1{font-size:clamp(36px,5.4vw,60px);line-height:1.04;letter-spacing:-.035em;font-weight:800;margin:0 0 14px}
@@ -518,6 +533,52 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:10px 22px;margin:0}dt{
 .faq h2{font-size:20px;margin:32px 0 6px}.faq p{color:var(--grey);max-width:44em}
 .note{background:var(--fog);border-radius:24px;padding:28px;margin-top:40px}
 .note .btn.plain{background:#fff}
+/* The menu (owner, 1 Jan: website-2027-01-01). On a phone a black full screen, opened without scripts. */
+.top nav.main{gap:26px}
+.top nav a.l{color:var(--ink);font-weight:500;white-space:nowrap}.top nav a.l.on{color:var(--blue);font-weight:600}
+.mb{display:none}
+@media(max-width:800px){
+.top .wrap{gap:10px}
+.top nav.main{gap:14px}.top nav a.l{display:none}
+.mb{display:block}
+.mb summary{display:grid;align-content:center;gap:6px;width:44px;height:44px;padding:0 9px;margin-right:-9px;cursor:pointer;list-style:none}
+.mb summary::-webkit-details-marker{display:none}
+.mb i{display:block;height:2.5px;border-radius:2px;background:var(--ink);transition:transform .2s}
+.mb[open] i:nth-child(1){transform:translateY(8.5px) rotate(45deg)}.mb[open] i:nth-child(2){opacity:0}.mb[open] i:nth-child(3){transform:translateY(-8.5px) rotate(-45deg)}
+.sheet{position:absolute;left:0;right:0;top:60px;height:calc(100vh - 60px);height:calc(100dvh - 60px);overflow:auto;background:#000;color:#fff;padding:26px 24px 34px;display:flex;flex-direction:column}
+.sheet a.w{color:#fff;font-size:clamp(36px,12vw,46px);font-weight:900;letter-spacing:-.05em;line-height:1.2}.sheet a.w.on{color:#4a9be0}
+html[lang=am] .sheet a.w{letter-spacing:0;line-height:1.4;font-size:clamp(32px,10vw,40px)}
+.sheet .foot{margin-top:auto;padding-top:26px}.sheet .btn{display:block;text-align:center}.sheet p{color:rgba(255,255,255,.62);font-size:15px;margin:16px 0 0;text-align:center}
+html:has(.mb[open]){overflow:hidden}
+}
+@media(prefers-reduced-motion:reduce){.mb i{transition:none}}
+/* Ads: the home banners shops pay for, always marked. */
+.panel.ads{background:#fff}
+.ads-h{margin:0 0 26px;font-size:clamp(40px,6.2vw,92px);font-weight:900;letter-spacing:-.055em;line-height:.9}.ads-h span{color:var(--blue)}
+html[lang=am] .ads-h{letter-spacing:0;line-height:1.15;font-size:clamp(36px,5.4vw,80px)}
+.ads-row{display:grid;grid-template-columns:2fr 1fr;gap:16px}
+.ads-row.n1{grid-template-columns:1fr;max-width:900px}.ads-row.n2,.ads-row.n4{grid-template-columns:1fr 1fr}
+.ads-row.n3 .adw:first-child,.ads-row.n5 .adw:first-child{grid-row:1/3}
+.adw{display:block;color:var(--ink);min-width:0}
+.adw img{width:100%;aspect-ratio:5/2;object-fit:cover;border-radius:24px;background:var(--fog)}
+.adw .cap2{display:block;margin-top:10px;font-size:15px;font-weight:600}
+.cap2 b,.adtag{display:inline-block;font-size:12px;font-weight:600;color:var(--grey);border:1px solid #c7c7cc;border-radius:6px;padding:1px 6px;margin-right:8px}
+.ads-f{display:flex;justify-content:space-between;align-items:center;gap:6px 20px;flex-wrap:wrap;margin-top:22px;color:var(--grey);font-size:16px}.ads-f a{font-weight:600}
+@media(max-width:760px){.ads-row,.ads-row.n2,.ads-row.n4{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;margin:0 -24px;padding:0 24px;scroll-padding:0 24px;gap:12px}.ads-row::-webkit-scrollbar{display:none}.ads-row .adw{flex:0 0 88%;scroll-snap-align:start}.ads-row.n1 .adw{flex-basis:100%}.adw img{border-radius:22px}.ads-f{display:block;text-align:center}.ads-f a{display:block;margin-top:6px}}
+/* Products and Shops pages. */
+.lp h1{font-size:clamp(52px,9vw,128px);font-weight:900;letter-spacing:-.06em;line-height:.88;margin:12px 0 18px;overflow-wrap:break-word}
+.lp h1.long{font-size:clamp(44px,7vw,96px);line-height:.94}
+html[lang=am] .lp h1{letter-spacing:0;line-height:1.15;font-size:clamp(42px,7vw,96px)}
+.chips{display:flex;flex-wrap:wrap;gap:10px;margin:26px 0 34px}
+.chip{padding:10px 18px;border-radius:999px;background:var(--fog);color:var(--ink);font-weight:600;font-size:15px;white-space:nowrap}.chip.s{background:#000;color:#fff}
+@media(max-width:760px){.chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-left:-24px;margin-right:-24px;padding:0 24px}.chips::-webkit-scrollbar{display:none}}
+.card .ph{position:relative}.card .adtag{position:absolute;left:12px;top:12px;margin:0;border:0;background:rgba(255,255,255,.94);color:#000;border-radius:999px;padding:4px 11px}
+.lp .wide{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+@media(max-width:760px){.lp .wide{grid-template-columns:1fr}}
+.sg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}@media(max-width:980px){.sg{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:700px){.sg{grid-template-columns:minmax(0,1fr);gap:12px}}
+.sc{background:var(--fog);border-radius:26px;padding:22px;color:var(--ink);display:block}.sc .t{display:flex;gap:14px;align-items:center}.sc .t>span:last-child{min-width:0}.sc .name{gap:5px;font-weight:700;font-size:19px;line-height:1.3;letter-spacing:-.02em}.sc .seal{width:16px;height:16px}.sc small{display:block;color:var(--grey);font-size:14px}
+.sc .pp{display:flex;gap:8px;margin-top:18px}.sc .pp img{border-radius:14px;height:112px;object-fit:cover;flex:1;min-width:0}
+.pages{display:flex;flex-wrap:wrap;gap:12px;margin-top:40px}
 /* Footer: black, the motto big, and YENE STORE stretched across the bottom edge (owner, 27 Dec: "bold footer"). */
 footer.fx{background:#000;color:#fff;overflow:hidden;margin-top:0}
 .fx .wrap{padding-top:72px;padding-bottom:28px}
@@ -555,6 +616,26 @@ interface LayoutInput {
   status?: number;
   /** The body brings its own widths (the home page's full-width bands). */
   full?: boolean;
+  /** Which of the menu's pages this is. */
+  on?: ListKind;
+  /** An extra class on the page, for its own styles. */
+  cls?: string;
+}
+
+export type ListKind = "products" | "shops";
+
+/** Products, Shops, Open your shop, and a button that opens the app; on a phone the first three fold into a menu. */
+function siteMenu(ctx: PageCtx, on?: ListKind) {
+  const hl = ctx.hl;
+  const link = (path: string, text: string, cls: string, here: boolean) =>
+    `<a class="${cls}${here ? " on" : ""}"${here ? ' aria-current="page"' : ""} href="${e(pageUrl(ctx, path, hl))}">${e(text)}</a>`;
+  const main = (cls: string) =>
+    link("/products", W.products[hl], cls, on === "products") +
+    link("/shops", W.shops[hl], cls, on === "shops") +
+    link("/apply", W.openYourShop[hl], cls, false);
+  return `<nav class="main" aria-label="${e(W.menu[hl])}">${main("l")}<a class="pill" href="${e(telegramLink(ctx.bot, ""))}">${e(W.openNow[hl])}</a>
+<details class="mb"><summary aria-label="${e(W.menu[hl])}"><i></i><i></i><i></i></summary><div class="sheet">${main("w")}${link("/about", W.faq[hl], "w", false)}
+<div class="foot">${button(telegramLink(ctx.bot, ""), W.openNowTelegram[hl])}<p>${e(W.menuNote[hl])}</p></div></div></details></nav>`;
 }
 
 function layout(p: LayoutInput): Page {
@@ -596,15 +677,15 @@ ${head.join("\n")}
 <body>
 <header class="top"><div class="wrap">
 <a class="brand" href="${e(pageUrl(ctx, "/", hl))}">${markSvg(30)}<span>${e(siteName(hl))}</span></a>
-<nav><a class="pill" href="${e(pageUrl(ctx, "/apply", hl))}">${e(W.openYourShop[hl])}</a></nav>
+${siteMenu(ctx, p.on)}
 </div></header>
-<main${p.full ? "" : ' class="page"'}>
+<main${p.full ? "" : ` class="page${p.cls ? ` ${p.cls}` : ""}"`}>
 ${p.body}
 </main>
 <footer class="fx"><div class="wrap">
 <div class="fx-top"><p class="fx-motto disp${hl === "am" ? " am" : ""}">${e(W.motto[hl])}${hl === "am" ? "።" : "."}</p>
 <div class="btns">${button(telegramLink(ctx.bot, ""), W.openTelegram[hl])}${button(pageUrl(ctx, "/apply", hl), W.openYourShop[hl], "white")}</div></div>
-<nav class="fx-links"><a href="${e(pageUrl(ctx, "/about", hl))}">${e(W.aboutFaq[hl])}</a><a href="${e(pageUrl(ctx, "/apply", hl))}">${e(W.openYourShop[hl])}</a><a href="${e(telegramLink(ctx.bot, ""))}">${e(W.telegramBot[hl])}</a></nav>
+<nav class="fx-links"><a href="${e(pageUrl(ctx, "/products", hl))}">${e(W.products[hl])}</a><a href="${e(pageUrl(ctx, "/shops", hl))}">${e(W.shops[hl])}</a><a href="${e(pageUrl(ctx, "/about", hl))}">${e(W.aboutFaq[hl])}</a><a href="${e(pageUrl(ctx, "/apply", hl))}">${e(W.openYourShop[hl])}</a><a href="${e(telegramLink(ctx.bot, ""))}">${e(W.telegramBot[hl])}</a></nav>
 <div class="fx-base"><span class="fb">${markSvg(26, true)}<span>${e(siteName(hl))}</span></span><span>© Yene Store</span></div>
 </div>
 <svg class="fx-word" viewBox="0 0 100 19" preserveAspectRatio="none" aria-hidden="true" focusable="false"><text x="0" y="18.6" textLength="100" lengthAdjust="spacingAndGlyphs">YENE STORE</text></svg>
@@ -669,6 +750,38 @@ export interface HomeData {
   kinds: { en: string; am: string }[];
   /** Real counts; null while the marketplace is off. */
   stats: { shops: number; items: number } | null;
+  /** Home banners running now; the section is left out when there are none. */
+  banners: BannerData[];
+}
+
+export interface BannerData {
+  pictureUrl: string | null;
+  by: string;
+  shopCode: string | null;
+  productId: string | null;
+  /** Only for ads that are not a shop's: an address at t.me, or null. */
+  linkUrl: string | null;
+}
+
+/**
+ * Where an ad that isn't a shop's leads: its t.me address as one the Telegram app opens itself
+ * (the site never sends anyone to Telegram in the browser). Anything else opens our own bot.
+ */
+function sponsorLink(ctx: PageCtx, url: string | null) {
+  const m =
+    /^https:\/\/t\.me\/([A-Za-z0-9_]{4,32})(?:\/(\d+))?(?:\?((?:start|startapp)(?:=[A-Za-z0-9_-]*)?))?$/.exec(
+      url ?? "",
+    );
+  if (!m) return telegramLink(ctx.bot, "");
+  return `tg://resolve?domain=${m[1]}${m[2] ? `&post=${m[2]}` : ""}${m[3] ? `&${m[3]}` : ""}`;
+}
+
+/** A banner, marked as an ad. A shop's leads to its page (or the item's) here. */
+function banner(ctx: PageCtx, b: BannerData) {
+  const href = b.shopCode
+    ? pageUrl(ctx, `/${b.shopCode}${b.productId ? `/${b.productId}` : ""}`, ctx.hl)
+    : sponsorLink(ctx, b.linkUrl);
+  return `<a class="adw" rel="sponsored" href="${e(href)}"><img src="${e(b.pictureUrl ?? "")}" alt="" loading="lazy"><span class="cap2"><b>${e(W.ad[ctx.hl])}</b>${e(b.by)}</span></a>`;
 }
 
 const ICON = {
@@ -725,10 +838,10 @@ const WEB_PICS = {
   },
 };
 
-const itemCard = (ctx: PageCtx, shopCode: string, i: ItemCardData, by?: string) =>
-  `<a class="card" href="${e(pageUrl(ctx, `/${shopCode}/${i.publicId}`, ctx.hl))}"><div class="ph">${
+const itemCard = (ctx: PageCtx, shopCode: string, i: ItemCardData, by?: string, ad = false) =>
+  `<a class="card"${ad ? ' rel="sponsored"' : ""} href="${e(pageUrl(ctx, `/${shopCode}/${i.publicId}`, ctx.hl))}"><div class="ph">${
     i.photo ? `<img src="${e(i.photo)}" alt="${e(i.name)}" loading="lazy">` : ""
-  }</div><div class="nm">${e(i.name)}</div><div>${cardPrice(i, ctx.hl)}</div>${
+  }${ad ? `<span class="adtag">${e(W.ad[ctx.hl])}</span>` : ""}</div><div class="nm">${e(i.name)}</div><div>${cardPrice(i, ctx.hl)}</div>${
     by ? `<div class="by">${e(by)}</div>` : i.meta ? `<div class="by">${e(i.meta)}</div>` : ""
   }${i.inStock ? "" : `<div class="out">${e(W.soldOut[ctx.hl])}</div>`}</a>`;
 
@@ -746,7 +859,10 @@ export function homePage(ctx: PageCtx, d: HomeData, image: string): Page {
   const hl = ctx.hl;
   const tg = telegramLink(ctx.bot, "");
   const [p1, p2] = d.pictures;
-  const N = 5;
+  const ads = d.banners.filter((b) => b.pictureUrl).slice(0, 5);
+  // The ads take the second place when there are any, and the rest move down by one.
+  const more = ads.length ? 1 : 0;
+  const N = 5 + more;
   const kinds = d.kinds.length ? d.kinds : [];
   const body = `
 <section class="panel p1 hx" aria-labelledby="hx-h">
@@ -763,7 +879,16 @@ export function homePage(ctx: PageCtx, d: HomeData, image: string): Page {
     .map((k, n) => `<li>${icon(k)}<b>${e(W.feats[hl][n]![0])}</b><span>${e(W.feats[hl][n]![1])}</span></li>`)
     .join("")}</ul>
 ${counter(1, N)}</section>
-${kindsBand(kinds, hl)}
+${kindsBand(kinds, hl)}${
+    ads.length
+      ? `
+<section class="panel ads"><div class="wrap">
+<h2 class="ads-h disp">${e(W.adsA[hl])} <span>${e(W.adsB[hl])}</span></h2>
+<div class="ads-row n${ads.length}">${ads.map((b) => banner(ctx, b)).join("")}</div>
+<div class="ads-f"><span>${e(W.adsPay[hl])}</span><a href="${e(pageUrl(ctx, "/apply", hl))}">${e(W.adsShow[hl])}</a></div>
+</div>${counter(2, N)}</section>`
+      : ""
+  }
 <section class="panel p2"><div class="wrap">
 <p class="cap">${e(W.kindsTitle[hl])}<br><span class="muted">${e(W.kindsText[hl])}</span></p>
 <div class="words disp" aria-label="${e(kinds.map((k) => k[hl] || k.en).join(", "))}">${kinds
@@ -771,7 +896,7 @@ ${kindsBand(kinds, hl)}
     .join("")}</div>
 <div class="p2-art"><img class="p2-pic" src="/_w/still-1200.webp" srcset="/_w/still-640.webp 640w, /_w/still-1200.webp 1200w" sizes="(min-width:900px) 480px, 92vw" width="1200" height="800" loading="lazy" alt="${e(WEB_PICS.still.alt[hl])}">${(p2 ?? p1)?.photo ? picture(ctx, p2 ?? p1, "front") : ""}</div>
 <div class="p2-foot"><a class="btn primary" href="${e(tg)}">${e(W.openTelegram[hl])}</a></div>
-</div>${counter(2, N)}</section>
+</div>${counter(2 + more, N)}</section>
 <section class="panel p3"><div class="half dark"><div class="in">
 <h2>${e(W.howItWorks[hl])}</h2>
 <ol>${W.steps[hl].map((s, n) => `<li><span class="n">0${n + 1}</span><span>${e(s)}</span></li>`).join("")}</ol>
@@ -780,7 +905,7 @@ ${kindsBand(kinds, hl)}
 <p class="say disp">${e(W.payOnDelivery[hl])}</p>
 <div class="btns">${button(tg, W.openTelegram[hl])}</div>
 <p class="get"><a href="${e(GET_TELEGRAM)}">${e(W.getApp[hl])}</a></p>
-</div><img class="p3-hand" src="/_w/hand-900.webp" srcset="/_w/hand-500.webp 500w, /_w/hand-900.webp 900w" sizes="(min-width:900px) 380px, 86vw" width="900" height="1242" loading="lazy" alt="${e(WEB_PICS.hand.alt[hl])}"></div>${counter(3, N)}</section>
+</div><img class="p3-hand" src="/_w/hand-900.webp" srcset="/_w/hand-500.webp 500w, /_w/hand-900.webp 900w" sizes="(min-width:900px) 380px, 86vw" width="900" height="1242" loading="lazy" alt="${e(WEB_PICS.hand.alt[hl])}"></div>${counter(3 + more, N)}</section>
 <section class="panel p4"><div class="wrap">
 <h2 class="h2">${e(W.shopsOn[hl])}</h2>
 ${
@@ -807,7 +932,7 @@ ${
         .join("")}</div>`
     : ""
 }
-</div>${counter(4, N)}</section>
+</div>${counter(4 + more, N)}</section>
 <section class="panel p5 sx"><div class="wrap">
 <p class="giant disp" aria-label="${e(siteName(hl))}">YENE ST<span class="o">${markSvg(200)}</span>RE</p>
 <img class="sx-bag" src="/_w/bag-1000.webp" srcset="/_w/bag-600.webp 600w, /_w/bag-1000.webp 1000w" sizes="(min-width:900px) 780px, 92vw" width="1000" height="795" loading="lazy" alt="${e(WEB_PICS.bag.alt[hl])}">
@@ -818,7 +943,7 @@ ${
     .map((k, n) => `<li>${icon(k)}<span>${e(W.applyPoints[hl][n]!)}</span></li>`)
     .join("")}</ul>
 </div>
-</div>${counter(5, N)}</section>
+</div>${counter(5 + more, N)}</section>
 <section class="wrap qa-wrap"><div class="qa"><h2>${e(W.faq[hl])}</h2>
 ${FAQ[hl]
   .slice(0, 4)
@@ -847,6 +972,194 @@ ${FAQ[hl]
       },
     ],
     body,
+  });
+}
+
+// ── Products and Shops ──────────────────────────────────────
+
+export interface ListKindLink {
+  slug: string;
+  en: string;
+  am: string;
+  mode: "order" | "ask";
+}
+
+export interface ListPageData {
+  /** The kinds that have something to show. */
+  kinds: ListKindLink[];
+  /** The kind picked, or null for everything. */
+  kind: ListKindLink | null;
+  page: number;
+  pages: number;
+  counts: { shops: number; items: number };
+}
+
+export const listPath = (what: ListKind, slug: string | null, page: number) =>
+  `/${what}${slug ? `/${slug}` : ""}${page > 1 ? `/${page}` : ""}`;
+
+const plural = (n: number, one: string, many: string) =>
+  `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+const itemsCount = (n: number, hl: Hl) =>
+  hl === "am" ? `${n.toLocaleString("en-US")} ${n === 1 ? "ዕቃ" : "ዕቃዎች"}` : plural(n, "item", "items");
+const shopsCount = (n: number, hl: Hl) =>
+  hl === "am" ? `${n.toLocaleString("en-US")} ${n === 1 ? "ሱቅ" : "ሱቆች"}` : plural(n, "shop", "shops");
+
+/** What the two list pages share: big title, one line of facts, kinds to pick, pages. */
+function listPage(
+  ctx: PageCtx,
+  what: ListKind,
+  d: ListPageData,
+  p: {
+    lede: string;
+    title: string;
+    description: string;
+    image: string;
+    cards: string;
+    entries: { name: string; path: string }[];
+  },
+): Page {
+  const hl = ctx.hl;
+  const path = listPath(what, d.kind?.slug ?? null, d.page);
+  const heading = d.kind ? d.kind[hl] || d.kind.en : W[what][hl];
+  const chip = (slug: string | null, text: string) => {
+    const here = slug === (d.kind?.slug ?? null);
+    return `<a class="chip${here ? " s" : ""}"${here ? ' aria-current="true"' : ""} href="${e(pageUrl(ctx, listPath(what, slug, 1), hl))}">${e(text)}</a>`;
+  };
+  const to = (n: number, text: string) =>
+    button(pageUrl(ctx, listPath(what, d.kind?.slug ?? null, n), hl), text, "plain");
+  const body = `
+<h1 class="disp${d.kind ? " long" : ""}">${e(heading)}${hl === "am" ? "።" : "."}</h1>
+<p class="lede">${e(p.lede)}</p>
+${d.kinds.length ? `<nav class="chips">${chip(null, W.all[hl])}${d.kinds.map((k) => chip(k.slug, k[hl] || k.en)).join("")}</nav>` : ""}
+${p.cards || `<p class="muted">${e(what === "products" ? W.noItems[hl] : W.noShops[hl])}</p>`}
+${
+  d.pages > 1
+    ? `<nav class="pages">${d.page > 1 ? to(d.page - 1, W.newer[hl]) : ""}${d.page < d.pages ? to(d.page + 1, W.older[hl]) : ""}</nav>`
+    : ""
+}`;
+  const pageNo = d.page > 1 ? (hl === "am" ? ` · ገጽ ${d.page}` : ` · page ${d.page}`) : "";
+  return layout({
+    ctx,
+    path,
+    on: what,
+    cls: "lp",
+    title: `${p.title}${pageNo} | ${siteName(hl)}`,
+    description: clip(p.description, 158),
+    image: p.image,
+    // A page with nothing on it isn't worth a place in a search.
+    noindex: !p.cards,
+    data: p.cards
+      ? [
+          {
+            "@context": "https://schema.org",
+            "@type": "CollectionPage",
+            name: p.title,
+            url: pageUrl(ctx, path, hl),
+            inLanguage: hl,
+            isPartOf: { "@id": `${ctx.base}/#website` },
+            mainEntity: {
+              "@type": "ItemList",
+              itemListElement: p.entries.map((x, n) => ({
+                "@type": "ListItem",
+                position: n + 1,
+                name: x.name,
+                url: pageUrl(ctx, x.path, hl),
+              })),
+            },
+          },
+          breadcrumbData(ctx, [
+            { name: "Yene Store", path: "/" },
+            { name: W[what][hl], path: `/${what}` },
+            ...(d.kind ? [{ name: d.kind[hl] || d.kind.en, path: listPath(what, d.kind.slug, 1) }] : []),
+          ]),
+        ]
+      : [],
+    body,
+  });
+}
+
+/** Every item on sale, newest first. A paid card comes first and up to two banners after the first row, all marked. */
+export function productsPage(
+  ctx: PageCtx,
+  d: ListPageData & { items: HomeItemData[]; ad: HomeItemData | null; banners: BannerData[] },
+  image: string,
+): Page {
+  const hl = ctx.hl;
+  const plain = d.items.filter((i) => i.publicId !== d.ad?.publicId);
+  const cards = [
+    ...(d.ad ? [itemCard(ctx, d.ad.shop.code, d.ad, d.ad.shop.name, true)] : []),
+    ...plain.map((i) => itemCard(ctx, i.shop.code, i, i.shop.name)),
+  ];
+  const wide = d.banners.filter((b) => b.pictureUrl).slice(0, 2);
+  if (cards.length && wide.length)
+    cards.splice(4, 0, `<div class="wide">${wide.map((b) => banner(ctx, b)).join("")}</div>`);
+  const { items, shops } = d.counts;
+  const note = d.kind?.mode === "ask" ? W.askNote[hl] : hl === "am" ? "ሲደርስ ይክፈሉ።" : "Pay when it arrives.";
+  const lede =
+    hl === "am"
+      ? `${itemsCount(items, hl)} ከ${shopsCount(shops, hl)}። ${note}`
+      : `${itemsCount(items, hl)} from ${shopsCount(shops, hl)}. ${note}`;
+  const kind = d.kind ? d.kind[hl] || d.kind.en : null;
+  return listPage(ctx, "products", d, {
+    lede,
+    title: kind
+      ? hl === "am"
+        ? `${kind} በኢትዮጵያ፣ ከነዋጋቸው`
+        : `${kind} in Ethiopia, with prices`
+      : hl === "am"
+        ? "ዕቃዎች ከኢትዮጵያ ሱቆች፣ ከነዋጋቸው"
+        : "Products from shops in Ethiopia, with prices",
+    description:
+      hl === "am"
+        ? `${kind ? `${kind}፦ ` : ""}${itemsCount(items, hl)} ከ${shopsCount(shops, hl)} በየኔ ስቶር፣ ዋጋቸው በብር። ${note}`
+        : `${kind ? `${kind}: ` : ""}${itemsCount(items, hl)} from ${shopsCount(shops, hl)} on Yene Store, with prices in birr. ${note}`,
+    image,
+    cards: cards.length ? `<div class="grid">${cards.join("")}</div>` : "",
+    entries: plain.map((i) => ({ name: i.name, path: `/${i.shop.code}/${i.publicId}` })),
+  });
+}
+
+export interface ShopListCard extends ShopCardData {
+  verified: boolean;
+  kindName: { en: string; am: string };
+  photos: string[];
+}
+
+export function shopsPage(ctx: PageCtx, d: ListPageData & { shops: ShopListCard[] }, image: string): Page {
+  const hl = ctx.hl;
+  const card = (s: ShopListCard) => {
+    const line = [
+      s.kindName[hl] || s.kindName.en,
+      s.area ?? s.city,
+      s.rating.count > 0 && s.rating.average !== null ? `★ ${s.rating.average.toFixed(1)}` : "",
+    ];
+    return `<a class="sc" href="${e(pageUrl(ctx, `/${s.code}`, hl))}"><span class="t">${avatar(s.name, s.logo, 52)}<span><span class="name">${e(s.name)}${s.verified ? SEAL : ""}</span><small>${e(line.filter(Boolean).join(" · "))}</small></span></span>${
+      s.photos.length
+        ? `<span class="pp">${s.photos.map((u) => `<img src="${e(u)}" alt="" loading="lazy">`).join("")}</span>`
+        : ""
+    }</a>`;
+  };
+  const n = d.counts.shops;
+  const kind = d.kind ? d.kind[hl] || d.kind.en : null;
+  return listPage(ctx, "shops", d, {
+    lede:
+      hl === "am"
+        ? `አሁን ${shopsCount(n, hl)} ክፍት ${n === 1 ? "ነው" : "ናቸው"}።`
+        : `${shopsCount(n, hl)} open now.`,
+    title: kind
+      ? hl === "am"
+        ? `${kind}፦ ሱቆች በኢትዮጵያ`
+        : `${kind}: shops in Ethiopia`
+      : hl === "am"
+        ? "በኢትዮጵያ ያሉ ሱቆች በቴሌግራም"
+        : "Shops in Ethiopia on Telegram",
+    description:
+      hl === "am"
+        ? `${kind ? `${kind}፦ ` : ""}${shopsCount(n, hl)} በየኔ ስቶር። ${W.tagline[hl]}`
+        : `${kind ? `${kind}: ` : ""}${shopsCount(n, hl)} open on Yene Store. ${W.tagline[hl]}`,
+    image,
+    cards: d.shops.length ? `<div class="sg">${d.shops.map(card).join("")}</div>` : "",
+    entries: d.shops.map((s) => ({ name: s.name, path: `/${s.code}` })),
   });
 }
 
@@ -1312,6 +1625,8 @@ Pages are in English and Amharic (add ?hl=am for Amharic). Shop and item pages l
 ## Main pages
 
 - [Home](${base}/): what Yene Store is, how buying works, and shops on Yene Store
+- [Products](${base}/products): every item on sale, newest first, with prices; one page per kind, such as ${base}/products/cars for cars for sale
+- [Shops](${base}/shops): every open shop; one page per kind, such as ${base}/shops/phones
 - [About and FAQ](${base}/about): questions buyers and sellers ask
 - [Open a shop](${base}/apply): how a business or home seller opens a shop
 - [Sitemap](${base}/sitemap.xml): every listed open shop and item
