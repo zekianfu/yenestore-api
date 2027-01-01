@@ -21,7 +21,7 @@ import { both, etbAm, type Both, type Lang, type Say } from "../lib/say";
 import { shopLink } from "../lib/start-param";
 import { cutText } from "../lib/text";
 import { getBilling } from "./billing";
-import { noteFollow, postOwn } from "./channels";
+import { needOpen, noteFollow, postOwn } from "./channels";
 import { followerGift } from "./discounts";
 import { inLanguage, languagesOf, type OutgoingMessage } from "./queue";
 import { resolveShop, resolveVisibleShop, type Shop } from "./shops";
@@ -266,6 +266,7 @@ export async function postToFollowers(
   if (toFollowers) await requireOn("follows");
   if (shop.status !== "open" && shop.status !== "paused")
     throw new ApiError(409, "conflict", "Your shop isn't open, so it can't post.");
+  if (channels.length) await needOpen(shop);
   const text = input.text
     .trim()
     .replace(/[ \t]+/g, " ")

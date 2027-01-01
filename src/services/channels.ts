@@ -14,7 +14,7 @@
  * channelLeave: the words are made at sending, so a price or an item that changed is right.
  */
 import { and, desc, eq, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
-import { GrammyError, InputFile, type Api } from "grammy";
+import { GrammyError, HttpError, InputFile, type Api } from "grammy";
 import type { ChatMember } from "grammy/types";
 import { db, type Conn, type Tx } from "../db";
 import {
@@ -39,7 +39,7 @@ import { formatEtb } from "../lib/money";
 import { both, etbAm, type Lang } from "../lib/say";
 import { fromPost, manageChannelsLink, productLink, shopLink } from "../lib/start-param";
 import { cutText } from "../lib/text";
-import { planAllowsChannels, planAllowsTools } from "./billing";
+import { planAllowsChannels, planEnded, planAllowsTools } from "./billing";
 import { ensureFollowerCode, followGift } from "./discounts";
 import { addisDay } from "./follows";
 import { languagesOf, queueMessage } from "./queue";
@@ -134,7 +134,7 @@ export async function listChannels(shop: Shop, shopId: ShopId, role: Role) {
     /** The gift that a new one with another percent would replace. */
     gift,
     /** A shop that isn't open yet, or is closed, can't post. */
-    open: shop.status === "open" || shop.status === "paused",
+    open: await mayPost(shop),
     canChange: role === "owner",
     max: MAX_CHANNELS,
     channels: rows.map((c) => ({ ...channelView(c), followPost: followed.has(c.id) })),
@@ -671,9 +671,20 @@ async function targets(tx: Tx, shopId: ShopId, ids: number[]): Promise<Channel[]
   return out;
 }
 
-const needOpen = (shop: Shop) => {
-  if (shop.status !== "open" && shop.status !== "paused")
-    throw new ApiError(409, "conflict", "Your shop isn't open, so it can't post.");
+/** Open, or on the owner's own break. A shop paused for an unpaid plan, or by Yene Store, can't post. */
+const mayPost = async (shop: Shop) =>
+  shop.status === "open" ||
+  (shop.status === "paused" && shop.statusBy === "owner" && !(await planEnded(shop)));
+
+export const needOpen = async (shop: Shop) => {
+  if (await mayPost(shop)) return;
+  throw new ApiError(
+    409,
+    "conflict",
+    shop.status === "paused" && shop.statusBy !== "platform"
+      ? "Your shop is paused because its plan has ended, so it can't post. It can again when your payment is confirmed."
+      : "Your shop isn't open, so it can't post.",
+  );
 };
 
 /** Tapped twice, or sent again after a lost answer: exactly the same post within ten minutes is made once. */
@@ -693,7 +704,7 @@ const justMade = (tx: Tx, channelId: number, same: ReturnType<typeof sql>) =>
 /** "Post now" for one item, in the channels and groups chosen. */
 export async function postItem(shop: Shop, shopId: ShopId, userId: number, publicId: string, ids: number[]) {
   await needed(shopId);
-  needOpen(shop);
+  await needOpen(shop);
   await db.transaction(async (tx) => {
     const channels = await targets(tx, shopId, ids);
     const [p] = await tx.execute<{ id: number }>(
@@ -764,7 +775,7 @@ export async function postFollow(
   input: { text: string; photo: string | null; giftPercent: number | null },
 ) {
   await needed(shopId);
-  needOpen(shop);
+  await needOpen(shop);
   const text = input.text.trim().replace(/\n{3,}/g, "\n\n");
   if (text.length < 2 || text.length > 500)
     throw new ApiError(422, "validation_failed", "Write 2 to 500 letters.", { text: "Invalid" });
@@ -859,6 +870,8 @@ export async function listPosts(
       text: channelPosts.text,
       pinned: channelPosts.pinned,
       soldOut: channelPosts.soldOut,
+      /** Telegram never answered, so it may be up: the owner is told to look before posting again. */
+      unsure: sql<boolean>`${channelPosts.status} = 'failed' and ${channelPosts.sentAt} is not null`,
       at: sql<string>`coalesce(${channelPosts.sentAt}, ${channelPosts.createdAt})`,
       channel: shopChannels.title,
       opened:
@@ -1095,11 +1108,17 @@ export async function deliverChannel(
   }
   if (edit ? post.status !== "sent" : post.status !== "queued" && post.status !== "failed")
     throw new ChannelStopped("not waiting to be sent");
+  // An earlier try started and never heard back (a slow answer, or the server stopped in between):
+  // the post may be up already, so it is never sent a second time by itself.
+  if (!edit && post.sentAt) {
+    await setPost(post.id, { status: "failed" });
+    throw new ChannelStopped("may have been posted already");
+  }
   if (!edit) {
     const ok =
       (await isOn("channels")) &&
       (await planAllowsChannels(shopId)) &&
-      (shop.status === "open" || (shop.status === "paused" && !post.auto)) &&
+      (post.auto ? shop.status === "open" : await mayPost(shop)) &&
       (!post.auto || autoIsOn(channel, post.kind));
     if (!ok) {
       await setPost(post.id, { status: "skipped" });
@@ -1137,13 +1156,14 @@ export async function deliverChannel(
     reply_markup: { inline_keyboard: [[{ text: button, url }]] },
   };
   const photo = await photoOf(shop, post, items, sold);
+  if (!edit && api) await setPost(post.id, { sentAt: new Date() });
+  let messageId: number | null = null;
   try {
     if (edit) {
       if (!api || post.messageId === null) return;
       await change(api, channel.chatId, post, text, photo, other);
       return;
     }
-    let messageId: number | null = null;
     let hasPhoto = photo !== null;
     if (api) {
       if (photo) {
@@ -1173,8 +1193,16 @@ export async function deliverChannel(
       items: post.items,
       soldOut: [...sold],
     });
-    if (post.kind === "follow") await pin(api, channel, post.id, messageId);
   } catch (err) {
+    if (!edit) {
+      if (!surelyNotSent(err)) {
+        // `sentAt` stays: the list then says to look in the channel (listPosts).
+        await setPost(post.id, { status: "failed" });
+        log.warn("channel post unconfirmed, not sent again", { postId: post.id, err });
+        throw new ChannelStopped("may have been posted already");
+      }
+      await setPost(post.id, { sentAt: null });
+    }
     const to = movedTo(err);
     if (to) await chatMoved(channel.chatId, to);
     else if (stopsPosting(err)) {
@@ -1186,6 +1214,20 @@ export async function deliverChannel(
     } else if (row.lastTry && !edit) await setPost(post.id, { status: "failed" });
     throw err;
   }
+  if (post.kind === "follow") await pin(api, channel, post.id, messageId);
+}
+
+/**
+ * Telegram refused it, or was never reached. Anything else (no answer in time, trouble on Telegram's
+ * side) may have gone out. ETIMEDOUT is a connection that never opened, unless it says read or write.
+ */
+const NOT_REACHED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH"]);
+function surelyNotSent(err: unknown): boolean {
+  if (err instanceof GrammyError) return err.error_code < 500;
+  if (!(err instanceof HttpError)) return false;
+  const e = err.error as { code?: unknown; message?: unknown } | null;
+  if (e?.code === "ETIMEDOUT") return !/\b(read|write) ETIMEDOUT/.test(String(e.message));
+  return NOT_REACHED.has(String(e?.code));
 }
 
 const stopsPosting = (err: unknown) =>

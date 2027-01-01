@@ -1247,6 +1247,29 @@ async function remind(
 }
 
 /** Pauses an open shop whose paid time and grace have run out. Checked again under the lock. */
+/** A plan payment sent before the days of grace ran out, that staff haven't checked yet. */
+async function paymentWaiting(shopId: number, graceEndsAt: Date, conn: Conn): Promise<boolean> {
+  const [waiting] = await conn
+    .select({ id: payments.id })
+    .from(payments)
+    .where(
+      and(
+        eq(payments.shopId, shopId),
+        eq(payments.kind, "plan"),
+        eq(payments.status, "waiting"),
+        lte(payments.createdAt, graceEndsAt),
+      ),
+    )
+    .limit(1);
+  return !!waiting;
+}
+
+/** Would billing pause this shop now? For one on its owner's own break, which billing leaves alone. */
+export async function planEnded(shop: BillingShop & { id: number }, conn: Conn = db): Promise<boolean> {
+  const cov = coverage(shop, await getBilling(conn));
+  return cov.state === "ended" && !(await paymentWaiting(shop.id, cov.graceEndsAt, conn));
+}
+
 async function pauseForBilling(shopId: number, now: Date): Promise<boolean> {
   return db.transaction(async (tx: Tx) => {
     const [shop] = await tx.select().from(shops).where(eq(shops.id, shopId)).for("update");
@@ -1262,19 +1285,7 @@ async function pauseForBilling(shopId: number, now: Date): Promise<boolean> {
     const cov = coverage(shop, s, now);
     if (cov.state !== "ended") return false;
     // A payment sent in time but not checked yet: no pause; staff confirming it moves the date.
-    const [waiting] = await tx
-      .select({ id: payments.id })
-      .from(payments)
-      .where(
-        and(
-          eq(payments.shopId, shopId),
-          eq(payments.kind, "plan"),
-          eq(payments.status, "waiting"),
-          lte(payments.createdAt, cov.graceEndsAt),
-        ),
-      )
-      .limit(1);
-    if (waiting) return false;
+    if (await paymentWaiting(shopId, cov.graceEndsAt, tx)) return false;
     await tx
       .update(shops)
       .set({

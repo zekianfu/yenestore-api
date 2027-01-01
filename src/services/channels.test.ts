@@ -1,5 +1,5 @@
 import { eq, sql } from "drizzle-orm";
-import { GrammyError, type Api } from "grammy";
+import { GrammyError, HttpError, type Api } from "grammy";
 import type { ChatMember } from "grammy/types";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app";
@@ -631,6 +631,91 @@ describe("sending to Telegram", () => {
     await expect(deliverChannel(api, row(p!.id))).rejects.toThrow(GrammyError);
     expect((await posts())[0]!.status).toBe("queued");
     expect((await channel(id)).canPost).toBe(true);
+  });
+
+  const noAnswer = (error: unknown) => async () => {
+    throw new HttpError("Network request for 'sendMessage' failed!", error);
+  };
+  const ownPost = async (id: number) => {
+    await call(owner, "POST", "/manage/kidus/posts", { text: "Hello all", followers: false, channels: [id] });
+    return (await posts())[0]!.id;
+  };
+
+  it("never sends a post twice when Telegram doesn't answer in time, and says so", async () => {
+    const { id } = await connected();
+    const post = await ownPost(id);
+    const slow = fake({ sendMessage: noAnswer(new Error("Request timed out after 15 seconds")) });
+    await expect(deliverChannel(slow.api, row(post))).rejects.toThrow("may have been posted already");
+    const again = fake();
+    await expect(deliverChannel(again.api, row(post))).rejects.toThrow("may have been posted already");
+    expect(again.sent).toHaveLength(0);
+    const list = await call(owner, "GET", m("/posts"));
+    expect(list.body.posts[0]).toMatchObject({ status: "failed", unsure: true });
+  });
+
+  it("doesn't send again after the server stopped in the middle", async () => {
+    const { id } = await connected();
+    const post = await ownPost(id);
+    await db.update(channelPosts).set({ sentAt: new Date() }).where(eq(channelPosts.id, post));
+    const { api, sent } = fake();
+    await expect(deliverChannel(api, row(post))).rejects.toThrow("may have been posted already");
+    expect(sent).toHaveLength(0);
+  });
+
+  it.each([
+    ["Telegram's own trouble", refuse(502, "Bad Gateway")],
+    ["a read that timed out", noAnswer(Object.assign(new Error("read ETIMEDOUT"), { code: "ETIMEDOUT" }))],
+  ])("doesn't send again after %s", async (_, fail) => {
+    const { id } = await connected();
+    const post = await ownPost(id);
+    await expect(deliverChannel(fake({ sendMessage: fail }).api, row(post))).rejects.toThrow("may have been");
+    expect((await posts())[0]!.status).toBe("failed");
+  });
+
+  it.each(["ENOTFOUND", "ETIMEDOUT"])("tries again when Telegram was never reached (%s)", async (code) => {
+    const { id } = await connected();
+    const post = await ownPost(id);
+    const down = fake({ sendMessage: noAnswer(Object.assign(new Error("x"), { code })) });
+    await expect(deliverChannel(down.api, row(post))).rejects.toThrow(HttpError);
+    expect((await posts())[0]).toMatchObject({ status: "queued", sentAt: null });
+    const { api, sent } = fake();
+    await deliverChannel(api, row(post));
+    expect(sent.map((x) => x.how)).toEqual(["message"]);
+    expect((await posts())[0]!.status).toBe("sent");
+  });
+
+  it("lets a shop on its own break post, but not one paused for not paying or by Yene Store", async () => {
+    const { id } = await connected();
+    const own = () =>
+      call(owner, "POST", "/manage/kidus/posts", { text: "Hello all", followers: false, channels: [id] });
+    const pause = (statusBy: "owner" | "billing" | "platform") =>
+      db.update(shops).set({ status: "paused", statusBy }).where(eq(shops.id, s.shopId));
+    for (const by of ["billing", "platform"] as const) {
+      await pause(by);
+      expect((await own()).status).toBe(409);
+      const follow = { text: "Follow our shop", photo: null, giftPercent: null };
+      expect((await call(owner, "POST", m(`/${id}/follow-post`), follow)).status).toBe(409);
+    }
+    expect(await posts()).toHaveLength(0);
+    await pause("owner");
+    expect((await own()).status).toBeLessThan(300);
+    // Its plan ran out during its own break: billing leaves the break alone, but it can't post.
+    await paywall();
+    await onPlan(true);
+    await db
+      .update(shops)
+      .set({ openedAt: new Date("2026-01-01"), paidUntil: new Date(Date.now() - 60 * 86400_000) })
+      .where(eq(shops.id, s.shopId));
+    const ended = await call(owner, "POST", "/manage/kidus/posts", {
+      text: "Something else",
+      followers: false,
+      channels: [id],
+    });
+    expect(ended.body.error.message).toContain("its plan has ended");
+    // Paused for not paying while the post was still waiting: it isn't sent either.
+    await pause("billing");
+    await sendAll();
+    expect((await posts())[0]!.status).toBe("skipped");
   });
 
   it("pins the follow post and gives one code to followers only", async () => {

@@ -398,6 +398,8 @@ const AM: Record<string, string> = {
     "የተዘጋው ሱቅዎ አሁንም በሂደት ላይ ያሉ ትዕዛዞች አሉት። መጀመሪያ ይጨርሷቸው ወይም ይሰርዟቸው፤ ከዚያ መለያዎን መሰረዝ ይችላሉ።",
   "Your session ended. Close and reopen the shop.": "ቆይታዎ አብቅቷል። ሱቁን ይዝጉና እንደገና ይክፈቱ።",
   "Your shop is free on Yene Store. There is nothing to pay.": "ሱቅዎ በየኔ ስቶር ላይ ነፃ ነው። የሚከፈል ነገር የለም።",
+  "Your shop is paused because its plan has ended, so it can't post. It can again when your payment is confirmed.":
+    "የሱቅዎ ዕቅድ ስላበቃ ሱቁ ቆሟል፣ ስለዚህ መለጠፍ አይችልም። ክፍያዎ ሲረጋገጥ እንደገና መለጠፍ ይችላል።",
   "Your shop isn't open, so it can't post.": "ሱቅዎ ክፍት ስላልሆነ መለጠፍ አይችልም።",
   "Your shop request is still being reviewed. You can delete your account once it is decided.":
     "የሱቅዎ ጥያቄ ገና እየተገመገመ ነው። ሲወሰን መለያዎን መሰረዝ ይችላሉ።",
