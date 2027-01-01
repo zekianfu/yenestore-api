@@ -22,6 +22,7 @@ import { both } from "../lib/say";
 import { maskPhone } from "../lib/text";
 import { keepOrderCosts, moneySettings } from "./money";
 import { deliveryFee } from "./manage-delivery";
+import { useDiscount } from "./discounts";
 import * as msg from "./messages";
 import { cancelJobs, queueMessage, scheduleJob } from "./queue";
 import { alertRecipients, defaultBranchId, stockRecipients, type Shop } from "./shops";
@@ -60,6 +61,9 @@ export interface PlaceOrderInput {
   note?: string;
   /** The delivery fee the cart showed. If the shop's fee is different now, the order is refused (409). */
   deliveryFeeSantim?: number;
+  /** A discount code, and what the cart showed it takes off: refused if it's different now. */
+  discountCode?: string;
+  discountSantim?: number;
   /** Made once per checkout by the app: sending the same order again gives back the first one. */
   clientKey?: string;
   /** Remember this delivery address for the buyer's next checkout, in any shop. */
@@ -246,6 +250,16 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
         throw new ApiError(409, "price_changed", "Some prices changed. Please check your cart.", { changed });
       }
 
+      const subtotal = ids.reduce((sum, id) => sum + byId.get(id)!.priceSantim * wanted.get(id)!.qty, 0);
+      // Before any stock is held, so the code's row is always waited for first.
+      const discount = input.discountCode
+        ? await useDiscount(tx, shopId, buyer.id, input.discountCode, subtotal, true)
+        : null;
+      if (discount && discount.discountSantim !== input.discountSantim)
+        throw new ApiError(409, "price_changed", "The discount changed. Please check your cart.", {
+          discountSantim: discount.discountSantim,
+        });
+
       // Delivery or pickup, by the shop's settings as they are now (the owner may have just
       // changed them since this request loaded the shop).
       const [ways] = await tx
@@ -359,7 +373,6 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
           qty,
         };
       });
-      const subtotal = lines.reduce((sum, l) => sum + l.unitPriceSantim * l.qty, 0);
       const fee = zone ? deliveryFee(zone.feeSantim, subtotal, ways.freeDeliveryAboveSantim) : 0;
       // Like prices: the buyer pays the fee they saw, or is asked to look again.
       if (input.deliveryFeeSantim !== undefined && input.deliveryFeeSantim !== fee) {
@@ -387,8 +400,11 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
           note: input.note?.trim() || null,
           language: buyer.language ?? "en",
           subtotalSantim: subtotal,
+          discountSantim: discount?.discountSantim ?? 0,
+          discountId: discount?.id ?? null,
+          discountCode: discount?.code ?? null,
           deliveryFeeSantim: fee,
-          totalSantim: subtotal + fee,
+          totalSantim: subtotal - (discount?.discountSantim ?? 0) + fee,
           stockState: "held",
           holdExpiresAt: minutes(RULES.holdMinutes),
           clientKey: input.clientKey ?? null,
@@ -1047,6 +1063,8 @@ function buyerView(o: Order) {
     address: o.address,
     note: o.note,
     subtotalSantim: o.subtotalSantim,
+    discountSantim: o.discountSantim,
+    discountCode: o.discountCode,
     deliveryFeeSantim: o.deliveryFeeSantim,
     totalSantim: o.totalSantim,
     canCancel: o.status === "new",
@@ -1189,6 +1207,8 @@ export async function staffOrder(shopId: ShopId, number: number) {
     lng: order.lng,
     note: order.note,
     subtotalSantim: order.subtotalSantim,
+    discountSantim: order.discountSantim,
+    discountCode: order.discountCode,
     deliveryFeeSantim: order.deliveryFeeSantim,
     totalSantim: order.totalSantim,
     stockHeldUntil: order.stockState === "held" ? order.holdExpiresAt : null,

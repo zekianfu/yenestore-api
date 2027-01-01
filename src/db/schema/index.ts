@@ -1,3 +1,4 @@
+import type { PageDoc } from "../../services/shop-page";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
@@ -622,6 +623,10 @@ export const orders = pgTable(
     note: varchar({ length: 500 }),
     language: language().notNull(),
     subtotalSantim: bigint({ mode: "number" }).notNull(),
+    /** Money off the items from a discount code (services/discounts.ts). */
+    discountSantim: bigint({ mode: "number" }).notNull().default(0),
+    discountId: integer(),
+    discountCode: varchar({ length: 16 }),
     deliveryFeeSantim: bigint({ mode: "number" }).notNull().default(0),
     totalSantim: bigint({ mode: "number" }).notNull(),
     stockState: stockState().notNull().default("held"),
@@ -651,6 +656,14 @@ export const orders = pgTable(
       columns: [t.shopId, t.zoneId],
       foreignColumns: [deliveryZones.shopId, deliveryZones.id],
     }),
+    foreignKey({
+      name: "orders_discount_fk",
+      columns: [t.shopId, t.discountId],
+      foreignColumns: [discountCodes.shopId, discountCodes.id],
+    }),
+    index("orders_discount_idx")
+      .on(t.shopId, t.discountId)
+      .where(sql`${t.discountId} is not null`),
     index("orders_shop_status_idx").on(t.shopId, t.status, t.createdAt),
     index("orders_buyer_idx").on(t.buyerId, t.createdAt),
     // Dashboard, reports and today's numbers look up orders by when they happened.
@@ -677,8 +690,42 @@ export const orders = pgTable(
       .where(sql`${t.stockState} = 'held'`),
     check(
       "orders_totals",
-      sql`${t.subtotalSantim} > 0 and ${t.deliveryFeeSantim} >= 0 and ${t.totalSantim} = ${t.subtotalSantim} + ${t.deliveryFeeSantim}`,
+      sql`${t.subtotalSantim} > 0 and ${t.deliveryFeeSantim} >= 0 and ${t.discountSantim} >= 0 and ${t.discountSantim} < ${t.subtotalSantim} and ${t.totalSantim} = ${t.subtotalSantim} - ${t.discountSantim} + ${t.deliveryFeeSantim}`,
     ),
+  ],
+);
+
+/** Codes a shop gives out for money off the items. Removed ones stay for the orders that used them. */
+export const discountCodes = pgTable(
+  "discount_codes",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    code: varchar({ length: 16 }).notNull(),
+    /** One of the two: a percent off, or an amount off. */
+    percent: smallint(),
+    amountSantim: bigint({ mode: "number" }),
+    minSantim: bigint({ mode: "number" }).notNull().default(0),
+    endsAt: ts(),
+    maxUses: integer(),
+    oncePerBuyer: boolean().notNull().default(true),
+    active: boolean().notNull().default(true),
+    removedAt: ts(),
+    createdBy: bigint({ mode: "number" }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("discount_codes_shop_id_key").on(t.shopId, t.id),
+    uniqueIndex("discount_codes_code_key")
+      .on(t.shopId, t.code)
+      .where(sql`${t.removedAt} is null`),
+    check(
+      "discount_codes_what",
+      sql`(${t.percent} between 1 and 90 and ${t.amountSantim} is null) or (${t.percent} is null and ${t.amountSantim} > 0)`,
+    ),
+    check("discount_codes_limits", sql`${t.minSantim} >= 0 and (${t.maxUses} is null or ${t.maxUses} > 0)`),
   ],
 );
 
@@ -920,6 +967,8 @@ export const plans = pgTable("plans", {
   followerReach: integer(),
   /** Similar items from other shops are left off this shop's own pages (marketplace). */
   hideOtherShops: boolean().notNull().default(false),
+  /** Discount codes, holiday looks and the computer version (owner-cms). */
+  ownerTools: boolean().notNull().default(true),
   /** Offered to owners choosing a plan. */
   active: boolean().notNull().default(true),
   sort: smallint().notNull().default(0),
@@ -1468,6 +1517,24 @@ export const shopMoneySettings = pgTable("shop_money_settings", {
   weeklySummary: boolean().notNull().default(true),
   lowStockAlerts: boolean().notNull().default(true),
   updatedAt: createdAt(),
+});
+
+/**
+ * The shop's own front page (owner-cms): what the owner is working on, and what buyers see. The
+ * shape is services/shop-page.ts; photos in it are kept by jobs/cleanup.ts.
+ */
+export const shopPages = pgTable("shop_pages", {
+  shopId: integer()
+    .primaryKey()
+    .references(() => shops.id),
+  draft: jsonb().$type<PageDoc>().notNull(),
+  /** Null until the first Publish. */
+  live: jsonb().$type<PageDoc>(),
+  /** Goes up with every save, so a second editor can't undo the first. */
+  version: integer().notNull().default(1),
+  updatedBy: bigint({ mode: "number" }).notNull(),
+  updatedAt: createdAt(),
+  publishedAt: ts(),
 });
 
 /** An expense that comes back every month (rent, salaries). Each month's entry is made from it. */

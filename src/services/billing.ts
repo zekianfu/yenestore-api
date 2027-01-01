@@ -295,6 +295,8 @@ export interface PlanInput {
   /** Left out by an older app: the plan keeps what it had. */
   followerReach?: number | null;
   hideOtherShops: boolean;
+  /** Left out by an older app: the plan keeps what it had. */
+  ownerTools?: boolean;
   active: boolean;
   sort: number;
 }
@@ -352,6 +354,7 @@ export async function savePlan(actorId: number, id: number | null, raw: PlanInpu
         .set({
           ...p,
           followerReach: p.followerReach === undefined ? cur.followerReach : p.followerReach,
+          ownerTools: p.ownerTools ?? cur.ownerTools,
           updatedAt: sql`now()`,
         })
         .where(eq(plans.id, id))
@@ -444,12 +447,18 @@ export async function planLimits(shopId: ShopId, conn: Conn = db) {
       maxProducts: plans.maxProducts,
       maxTeam: plans.maxTeam,
       hideOtherShops: plans.hideOtherShops,
+      ownerTools: plans.ownerTools,
       name: plans.name,
     })
     .from(shops)
     .innerJoin(plans, eq(plans.id, shops.planId))
     .where(eq(shops.id, shopId));
   return row ?? null;
+}
+
+/** Discount codes, holiday looks and the computer version: for everyone while no plan limits apply. */
+export async function planAllowsTools(shopId: ShopId, conn: Conn = db) {
+  return (await planLimits(shopId, conn))?.ownerTools ?? true;
 }
 
 // ── Payments ─────────────────────────────────────────────────

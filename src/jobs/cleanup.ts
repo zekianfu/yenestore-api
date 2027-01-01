@@ -104,7 +104,10 @@ async function usedKeys(folder: Folder, keys: string[], legacy: Set<string>) {
                         where s.id = split_part(k, '/', 2)::int and s.logo_url = k)
              or exists (select 1 from shop_posts sp
                         where sp.shop_id = split_part(k, '/', 2)::int and sp.photo_key = k)
-             or exists (select 1 from ads a where a.picture_key = k)`)
+             or exists (select 1 from ads a where a.picture_key = k)
+             or exists (select 1 from shop_pages sp
+                        where sp.shop_id = split_part(k, '/', 2)::int
+                          and (position(k in sp.draft::text) > 0 or position(k in sp.live::text) > 0))`)
       : folder === "papers"
         ? await db.execute<{ k: string }>(sql`
           select k from unnest(array[${list}]::text[]) as k

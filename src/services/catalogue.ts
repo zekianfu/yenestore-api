@@ -60,6 +60,8 @@ export interface ListQuery {
   limit?: number;
   /** Newest first, one page only (the shop home's "New arrivals"). */
   newest?: boolean;
+  /** Only these products, in this order, one page. */
+  publicIds?: string[];
   /** The shop's kind, when the caller already has it (saves looking it up). */
   shopType?: string;
 }
@@ -73,6 +75,7 @@ export async function listProducts(shopId: ShopId, query: ListQuery = {}) {
     query.categoryId ? eq(products.categoryId, query.categoryId) : undefined,
     // Partial words in any script; escape LIKE wildcards typed by the buyer.
     words ? ilike(products.searchText, `%${words.replace(/[\\%_]/g, (c) => `\\${c}`)}%`) : undefined,
+    query.publicIds ? inArray(products.publicId, query.publicIds) : undefined,
     query.after && !query.newest ? gt(products.id, query.after) : undefined,
   ];
 
@@ -116,7 +119,14 @@ export async function listProducts(shopId: ShopId, query: ListQuery = {}) {
         ? [desc(sql`similarity(${products.searchText}, ${words})`), asc(products.id)]
         : query.newest
           ? [desc(products.id)]
-          : [asc(products.id)]),
+          : query.publicIds
+            ? [
+                sql`array_position(array[${sql.join(
+                  query.publicIds.map((id) => sql`${id}`),
+                  sql`, `,
+                )}]::text[], ${products.publicId}::text)`,
+              ]
+            : [asc(products.id)]),
     )
     .limit(limit + 1);
 
@@ -131,7 +141,7 @@ export async function listProducts(shopId: ShopId, query: ListQuery = {}) {
       meta: [firstOption, showCondition ? condition : null].filter(Boolean).join(" · ") || null,
     })),
     // Search results and "newest" are one page; plain lists continue after the last id.
-    nextAfter: more && !words && !query.newest ? page[page.length - 1]!.id : null,
+    nextAfter: more && !words && !query.newest && !query.publicIds ? page[page.length - 1]!.id : null,
   };
 }
 

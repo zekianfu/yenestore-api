@@ -267,6 +267,13 @@
       "when": 1798792777801,
       "tag": "0037_owner_money",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798794616199,
+      "tag": "0038_shop_page",
+      "breakpoints": true
     }
   ]
 }

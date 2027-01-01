@@ -314,7 +314,7 @@ async function orderRows(r: ReportRange, role: PlatformRole) {
     return tx.execute<Record<string, unknown>>(sql`
     select o.created_at, s.name as shop_name, s.code, o.number, o.status, o.fulfilment, o.zone_name,
       (select coalesce(sum(i.qty), 0) from ${orderItems} i where i.order_id = o.id and i.shop_id = o.shop_id) as items,
-      o.subtotal_santim, o.delivery_fee_santim, o.total_santim, o.buyer_name, o.phone,
+      o.subtotal_santim, o.discount_santim, o.delivery_fee_santim, o.total_santim, o.buyer_name, o.phone,
       o.confirmed_at, o.delivered_at, o.cancelled_at, o.cancel_reason
     from ${orders} o join ${shops} s on s.id = o.shop_id
     where ${w.placed}
@@ -335,6 +335,7 @@ async function orderRows(r: ReportRange, role: PlatformRole) {
       (x.zone_name as string | null) ?? "",
       int(n(x.items)),
       etb(n(x.subtotal_santim)),
+      etb(n(x.discount_santim)),
       etb(n(x.delivery_fee_santim)),
       etb(n(x.total_santim)),
       // Only a super admin sees the full name; other staff get "Hana T.", as on review pages.
@@ -494,6 +495,7 @@ export async function reportFile(r: ReportRange & { days: number }, role: Platfo
       { title: "Area", width: 16 },
       { title: "Items", width: 8, kind: "int" },
       { title: "Subtotal (ETB)", width: 15, kind: "money" },
+      { title: "Discount (ETB)", width: 15, kind: "money" },
       { title: "Delivery fee (ETB)", width: 17, kind: "money" },
       { title: "Total (ETB)", width: 15, kind: "money" },
       { title: role === "super_admin" ? "Buyer" : "Buyer (short)", width: 22 },

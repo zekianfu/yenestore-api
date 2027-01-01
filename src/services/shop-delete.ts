@@ -6,6 +6,7 @@ import {
   auditLog,
   branches,
   creditPeople,
+  discountCodes,
   entryRepeats,
   orders,
   payments,
@@ -18,6 +19,7 @@ import {
   shopFollows,
   shopInvites,
   shopMembers,
+  shopPages,
   shopPosts,
   shops,
   verifyRequests,
@@ -273,6 +275,11 @@ export async function deleteShop(id: number, actorId: number, confirmName: strin
       await tx.delete(shopFollows).where(inShop(shopFollows.shopId, shopId));
       await tx.delete(shopFollowState).where(inShop(shopFollowState.shopId, shopId));
       await tx.delete(shopPosts).where(inShop(shopPosts.shopId, shopId));
+      await tx.delete(shopPages).where(eq(shopPages.shopId, shop.id));
+      await tx
+        .update(discountCodes)
+        .set({ active: false, removedAt: sql`coalesce(${discountCodes.removedAt}, now())` })
+        .where(inShop(discountCodes.shopId, shopId));
       // Its own books stay, without the names and phones of the people in its credit book.
       await tx
         .update(creditPeople)

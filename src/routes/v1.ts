@@ -255,6 +255,10 @@ import {
 } from "../services/verify";
 import { clearSiteCache } from "./short";
 import { retryJob, retryMessage, stuckCount, stuckWork } from "../services/admin-health";
+import { db } from "../db";
+import { CUSTOMER_FILTERS, customer, customerList } from "../services/customers";
+import { addDiscount, changeDiscount, hasDiscounts, listDiscounts, useDiscount } from "../services/discounts";
+import { frontItems, pageEditor, publishPage, resetPage, savePage, shopFront } from "../services/shop-page";
 import {
   confirmPayment,
   getBilling,
@@ -574,14 +578,18 @@ v1.get("/shops/:code", async (c) => {
     activeZones(shopId),
     lastDeliveryZone(shopId, c.get("user").id),
   ]);
-  const [otherShops, seals, kind] = await Promise.all([
+  const [otherShops, seals, kind, front, hasCodes] = await Promise.all([
     showsOtherShops(shopId),
     isOn("verified"),
     kindOf(shop.type),
+    shopFront(shopId, shop.type),
+    hasDiscounts(shopId),
   ]);
   return c.json({
     shop: {
       ...publicShop(shop, seals),
+      // A holiday look changes the colour until it ends.
+      ...(front?.accent ? { accentColor: front.accent } : {}),
       rating: ratingOf(shop),
       otherShops,
       // What the shop sells decides the product fields and how buyers act (kinds.png).
@@ -591,6 +599,9 @@ v1.get("/shops/:code", async (c) => {
     },
     categories,
     zones,
+    // The owner's own front page (null: never published one).
+    front: front?.parts ?? null,
+    hasCodes,
     // Checkout starts with the area of this buyer's last delivery here, when it is still offered.
     myZoneId: zones.some((z) => z.id === lastZoneId) ? lastZoneId : null,
   });
@@ -644,6 +655,26 @@ v1.post("/shops/:code/cart", async (c) => {
   return c.json({ lines: await priceCart(shopId, variantIds) });
 });
 
+/** "See all" of a list on the shop's front page. */
+v1.get("/shops/:code/front/:part", async (c) => {
+  const { shop, shopId } = await resolveVisibleShop(codeParam(c));
+  return c.json(await frontItems(shopId, shop.type, c.req.param("part")));
+});
+
+/** What a discount code takes off this cart. Few tries, so codes can't be guessed. */
+v1.post("/shops/:code/discount", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await resolveVisibleShop(codeParam(c));
+  const limited = await sharedRateLimit(`discount:${user.id}`, { limit: 30, windowMs: 10 * 60_000 });
+  if (!limited.ok) throw new ApiError(429, "rate_limited", "Too many tries. Please wait a few minutes.");
+  const input = await body(
+    c,
+    z.object({ code: z.string().max(40), subtotalSantim: z.number().int().min(1).max(1e12) }),
+  );
+  const { id: _id, ...d } = await useDiscount(db, shopId, user.id, input.code, input.subtotalSantim);
+  return c.json(d);
+});
+
 const placeOrderBody = z.object({
   items: z
     .array(
@@ -662,6 +693,8 @@ const placeOrderBody = z.object({
   lng: z.number().min(32).max(48).optional(),
   note: z.string().max(500).optional(),
   deliveryFeeSantim: z.number().int().min(0).max(1e12).optional(),
+  discountCode: z.string().max(40).optional(),
+  discountSantim: z.number().int().min(0).max(1e12).optional(),
   saveAddress: z.boolean().optional(),
   clientKey: z
     .string()
@@ -1237,11 +1270,159 @@ v1.post("/manage/:code/uploads", async (c) => {
   const { kind, contentType } = await body(
     c,
     z.object({
-      kind: z.enum(["product", "logo", "post"]),
+      kind: z.enum(["product", "logo", "post", "page"]),
       contentType: z.enum(Object.keys(IMAGE_TYPES) as [ImageType, ...ImageType[]]),
     }),
   );
   return c.json(await createUpload(shopId, kind, contentType));
+});
+
+// ── Manage: shop page, customers, discount codes (owner-cms) ─
+
+const partId = z.string().regex(/^[a-z0-9-]{2,20}$/);
+const opens = z
+  .discriminatedUnion("to", [
+    z.object({ to: z.literal("part"), id: partId }),
+    z.object({ to: z.literal("product"), id: z.string().regex(/^[A-Za-z0-9]{6}$/) }),
+    z.object({ to: z.literal("category"), id: positiveInt }),
+  ])
+  .nullable();
+const when = z.iso.datetime({ offset: true });
+const bannerWords = {
+  photo: z.string().max(200).nullable(),
+  title: z.string().max(60),
+  sub: z.string().max(90),
+  opens,
+};
+const partBase = { id: partId, on: z.boolean() };
+const lookBody = z.object({ ...bannerWords, from: when, until: when }).optional();
+const pageBody = z.object({
+  version: z.number().int().min(0),
+  parts: z
+    .array(
+      z.discriminatedUnion("kind", [
+        z.object({ ...partBase, kind: z.literal("line"), text: z.string().max(80) }),
+        z.object({
+          ...partBase,
+          kind: z.literal("banner"),
+          ...bannerWords,
+          from: when.nullable(),
+          until: when.nullable(),
+        }),
+        z.object({
+          ...partBase,
+          kind: z.literal("collection"),
+          title: z.string().max(40),
+          items: z.array(z.string().regex(/^[A-Za-z0-9]{6}$/)).max(24),
+        }),
+        z.object({ ...partBase, kind: z.literal("new") }),
+        z.object({ ...partBase, kind: z.literal("best") }),
+        z.object({
+          ...partBase,
+          kind: z.literal("faq"),
+          items: z.array(z.object({ q: z.string().max(120), a: z.string().max(600) })).max(10),
+        }),
+        z.object({
+          ...partBase,
+          kind: z.literal("about"),
+          text: z.string().max(1000),
+          photo: z.string().max(200).nullable(),
+        }),
+      ]),
+    )
+    .max(15),
+  looks: z.object({ genna: lookBody, timket: lookBody, fasika: lookBody }),
+});
+const versionBody = z.object({ version: z.number().int().min(0) });
+
+v1.get("/manage/:code/page", async (c) => {
+  const { shop, shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  return c.json(await pageEditor(shopId, shop.type));
+});
+
+v1.put("/manage/:code/page", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const { version, ...doc } = await body(c, pageBody);
+  await writeLimit(user.id);
+  return c.json(await savePage(shopId, shop.type, user.id, version, doc));
+});
+
+v1.post("/manage/:code/page/publish", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  return c.json(await publishPage(shopId, shop.type, user.id, (await body(c, versionBody)).version));
+});
+
+v1.post("/manage/:code/page/reset", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  return c.json(await resetPage(shopId, shop.type, user.id, (await body(c, versionBody)).version));
+});
+
+v1.get("/manage/:code/page/items/:part", async (c) => {
+  const { shop, shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  return c.json(await frontItems(shopId, shop.type, c.req.param("part"), true));
+});
+
+v1.get("/manage/:code/customers", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  const q = z
+    .object({
+      filter: z.enum(CUSTOMER_FILTERS).default("all"),
+      q: z.string().max(60).optional(),
+      page: z.coerce.number().int().min(1).max(1000).default(1),
+    })
+    .safeParse(c.req.query());
+  if (!q.success) throw new ApiError(422, "validation_failed", "Bad search.");
+  return c.json(await customerList(shopId, q.data));
+});
+
+v1.get("/manage/:code/customers/:ref", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  const ref = c.req.param("ref");
+  if (!/^[bc][0-9]{1,16}$/.test(ref)) throw new ApiError(404, "not_found", "Not found.");
+  return c.json(await customer(shopId, ref));
+});
+
+v1.get("/manage/:code/discounts", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  return c.json(await listDiscounts(shopId));
+});
+
+v1.post("/manage/:code/discounts", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const input = await body(
+    c,
+    z.object({
+      code: z.string().max(40),
+      percent: z.number().int().nullable(),
+      amountSantim: santim.nullable(),
+      minSantim: z.number().int().min(0).max(1e12),
+      endsAt: when.nullable(),
+      maxUses: z.number().int().min(1).max(1_000_000).nullable(),
+      oncePerBuyer: z.boolean(),
+    }),
+  );
+  await writeLimit(user.id);
+  return c.json(
+    await addDiscount(shopId, user.id, { ...input, endsAt: input.endsAt ? new Date(input.endsAt) : null }),
+    201,
+  );
+});
+
+v1.patch("/manage/:code/discounts/:id", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const change = await body(c, z.object({ active: z.boolean() }));
+  return c.json(await changeDiscount(shopId, user.id, moneyId(c, "id"), change));
+});
+
+v1.delete("/manage/:code/discounts/:id", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  return c.json(await changeDiscount(shopId, user.id, moneyId(c, "id"), "remove"));
 });
 
 // ── Manage: look (plan step 2b) ──────────────────────────────
@@ -2004,6 +2185,7 @@ const planBody = z.object({
   maxTeam: z.number().int().min(1).max(1000).nullable(),
   followerReach: z.number().int().min(1).max(10_000_000).nullable().optional(),
   hideOtherShops: z.boolean(),
+  ownerTools: z.boolean().optional(),
   active: z.boolean(),
   sort: z.number().int().min(0).max(1000),
 });

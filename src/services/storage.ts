@@ -35,11 +35,11 @@ export const IMAGE_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/web
 export type ImageType = keyof typeof IMAGE_TYPES;
 /** Plan section 5: up to 5 MB. The app shrinks photos well below this before sending. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-export type UploadKind = "product" | "logo" | "post" | "ad";
+export type UploadKind = "product" | "logo" | "post" | "ad" | "page";
 
-const FOLDER: Record<UploadKind, string> = { product: "p", logo: "logo", post: "post", ad: "ad" };
+const FOLDER: Record<UploadKind, string> = { product: "p", logo: "logo", post: "post", ad: "ad", page: "page" };
 // s/0/ad/… holds Yene Store's own banners (no shop has id 0).
-const KEY_RE = /^s\/(\d{1,9})\/(p|logo|post|ad)\/[0-9a-f-]{36}\.(jpg|png|webp)$/;
+const KEY_RE = /^s\/(\d{1,9})\/(p|logo|post|ad|page)\/[0-9a-f-]{36}\.(jpg|png|webp)$/;
 
 /** True if the key is a photo of this shop, of this kind. Anything else is refused. */
 export function keyBelongsTo(key: string, shopId: ShopId, kind: UploadKind): boolean {
