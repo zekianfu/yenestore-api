@@ -5,6 +5,7 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   date,
   doublePrecision,
   foreignKey,
@@ -14,6 +15,7 @@ import {
   pgEnum,
   pgTable,
   primaryKey,
+  real,
   smallint,
   text,
   timestamp,
@@ -37,6 +39,8 @@ import {
 const ts = (name?: string) =>
   name ? timestamp(name, { withTimezone: true }) : timestamp({ withTimezone: true });
 const createdAt = () => ts().notNull().defaultNow();
+/** Postgres' own search type. The server writes its text itself (services/find-index.ts). */
+const searchDoc = customType<{ data: string }>({ dataType: () => "tsvector" });
 
 // ── Enums ────────────────────────────────────────────────────
 
@@ -462,6 +466,16 @@ export const products = pgTable(
     priceUnit: varchar({ length: 8 }).$type<"item" | "day" | "month">().notNull().default("item"),
     /** Option names in display order, e.g. ["Storage", "Colour"]. */
     optionNames: jsonb().$type<string[]>().notNull().default([]),
+    // "Easy to find" (search round): what the owner adds so buyers find it. All optional.
+    /** Yene Store's own category (lib/find-words.ts). Null = guessed from the name and the shop's kind. */
+    findCategory: varchar({ length: 24 }),
+    /** The name in Amharic, for the search only. */
+    nameAm: varchar({ length: 120 }),
+    /** Other words people use for it. */
+    findWords: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     status: productStatus().notNull().default("draft"),
     /** Set when Yene Store staff hid it after a report: the shop can't show it again by itself. */
     platformHiddenAt: ts(),
@@ -978,6 +992,8 @@ export const plans = pgTable("plans", {
   ownerTools: boolean().notNull().default(true),
   /** Posting in the shop's own Telegram channels and groups (services/channels.ts). */
   channelPosts: boolean().notNull().default(false),
+  /** "What people search for" (services/find-stats.ts). */
+  searchWords: boolean().notNull().default(false),
   /** Offered to owners choosing a plan. */
   active: boolean().notNull().default(true),
   sort: smallint().notNull().default(0),
@@ -1094,6 +1110,11 @@ export const itemAlerts = pgTable(
     maxPriceSantim: bigint({ mode: "number" }),
     shopType: varchar({ length: 24 }),
     area: varchar({ length: 80 }),
+    /**
+     * Saved from the new search: matched the way it searches (services/find.ts), not as one phrase.
+     * `query` is ready for the database; `v` is the version of the search's words it was made with.
+     */
+    find: jsonb().$type<{ v: number; query: string; minSantim: number | null; sale: boolean }>(),
     expiresAt: ts().notNull(),
     /** When the bot asked "Keep this alert?" (once per period; cleared on renew). */
     expiryAskedAt: ts(),
@@ -1995,4 +2016,126 @@ export const computerLogins = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("computer_logins_user_idx").on(t.userId, t.approvedAt)],
+);
+
+// ── Search (1 Jan 2027) ──────────────────────────────────────
+
+/**
+ * One row per product that is shown and has a version for sale, holding what the search needs: its
+ * words, filters and lowest price. Written from the product, its versions, stock and shop
+ * (services/find-index.ts), and can be rebuilt from them at any time. What buyers see is always
+ * read live: the product's own state, its price, and whether its shop is open.
+ */
+export const productSearch = pgTable(
+  "product_search",
+  {
+    productId: integer().primaryKey(),
+    shopId: integer().notNull(),
+    doc: searchDoc().notNull(),
+    /** Its words as written, and how its name begins: for suggestions and fixing typing mistakes. */
+    words: text().array().notNull(),
+    /** The name in search letters. */
+    name: varchar({ length: 160 }).notNull(),
+    category: varchar({ length: 24 }).notNull(),
+    brand: varchar({ length: 40 }),
+    /** Its filters: "colour:white", "size:42", "beds:2" … */
+    tags: text().array().notNull(),
+    priceMin: bigint({ mode: "number" }),
+    priceMax: bigint({ mode: "number" }),
+    /** The percent off buyers see on its card; 0 = none. */
+    salePct: smallint().notNull().default(0),
+    discountSince: ts(),
+    inStock: boolean().notNull(),
+    hasPhoto: boolean().notNull(),
+    publishedAt: ts(),
+    /** Sold in the last 30 days, and opened by buyers: 0 to 1, for the order of results. */
+    popular: real().notNull().default(0),
+    /** Of the shop's name, kind and address, which are among its words: a change means write again. */
+    shopHash: varchar({ length: 32 }).notNull(),
+    /** The version of the search's words and rules it was written with. */
+    version: integer().notNull(),
+    indexedAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "product_search_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }).onDelete("cascade"),
+    index("product_search_doc_idx").using("gin", t.doc),
+    index("product_search_shop_idx").on(t.shopId),
+    index("product_search_version_idx").on(t.version),
+    index("product_search_sale_idx")
+      .on(t.discountSince)
+      .where(sql`${t.salePct} > 0`),
+  ],
+);
+
+/** Words and short phrases that mean the same, in any language. Yene Store staff edit them. */
+export const searchSame = pgTable("search_same", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  words: text().array().notNull(),
+  createdAt: createdAt(),
+  updatedAt: createdAt(),
+  updatedBy: bigint({ mode: "number" }),
+});
+
+/**
+ * How often each search was made, by day (Addis Ababa). Counts only: who searched is never kept.
+ * Words that look like a phone number, an email or a link are not counted at all.
+ */
+export const searchDays = pgTable(
+  "search_days",
+  {
+    day: date({ mode: "string" }).notNull(),
+    words: varchar({ length: 60 }).notNull(),
+    searches: integer().notNull().default(0),
+    /** Of those, how many found nothing. */
+    nothing: integer().notNull().default(0),
+    /** Items the last of these searches found. */
+    items: integer().notNull().default(0),
+    /** The category the words are about, when they say one. */
+    category: varchar({ length: 24 }),
+  },
+  (t) => [primaryKey({ columns: [t.day, t.words] }), index("search_days_words_idx").on(t.words)],
+);
+
+/** Every search of a day together, and how long answers took (counted in steps). */
+export const searchTotals = pgTable("search_totals", {
+  day: date({ mode: "string" }).primaryKey(),
+  searches: integer().notNull().default(0),
+  found: integer().notNull().default(0),
+  /** Answers within 50, 100, 200, 400, 800, 1600 ms, and slower. */
+  waits: integer()
+    .array()
+    .notNull()
+    .default(sql`'{0,0,0,0,0,0,0}'::integer[]`),
+});
+
+/** How often a shop's items came up in a search, and were opened from one. */
+export const shopSearchDays = pgTable(
+  "shop_search_days",
+  {
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    day: date({ mode: "string" }).notNull(),
+    shown: integer().notNull().default(0),
+    opened: integer().notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.shopId, t.day] }), index("shop_search_days_day_idx").on(t.day)],
+);
+
+/** The words people used before they opened one of the shop's items. */
+export const shopSearchWords = pgTable(
+  "shop_search_words",
+  {
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    day: date({ mode: "string" }).notNull(),
+    words: varchar({ length: 60 }).notNull(),
+    opened: integer().notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.shopId, t.day, t.words] }), index("shop_search_words_day_idx").on(t.day)],
 );

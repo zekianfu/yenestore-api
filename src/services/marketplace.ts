@@ -37,7 +37,7 @@ export type ShopType = string;
 const available = sql<number>`coalesce(sum(${variantStock.onHand} - ${variantStock.held}), 0)::int`;
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-function shopCard(
+export function shopCard(
   s: {
     code: string;
     name: string;
@@ -66,7 +66,7 @@ function shopCard(
   };
 }
 
-const shopCols = {
+export const shopCols = {
   code: shops.code,
   name: shops.name,
   type: shops.type,
@@ -135,7 +135,14 @@ export async function bestCards(where: SQL | undefined, order: Order, limit: num
 }
 
 /** Product cards from open shops, each with its shop. */
-export async function productCards(where: SQL | undefined, order: SQL[], limit: number, inStockOnly = false) {
+export async function productCards(
+  where: SQL | undefined,
+  order: SQL[],
+  limit: number,
+  inStockOnly = false,
+  /** A paused shop's items show only inside that shop, which says it is closed (services/find.ts). */
+  alsoPaused = false,
+) {
   const rows = await db
     .select({
       publicId: products.publicId,
@@ -166,7 +173,13 @@ export async function productCards(where: SQL | undefined, order: SQL[], limit: 
       variantStock,
       and(eq(variantStock.shopId, variants.shopId), eq(variantStock.variantId, variants.id)),
     )
-    .where(and(eq(shops.status, "open"), eq(products.status, "active"), where))
+    .where(
+      and(
+        alsoPaused ? inArray(shops.status, ["open", "paused"]) : eq(shops.status, "open"),
+        eq(products.status, "active"),
+        where,
+      ),
+    )
     .groupBy(products.id, shops.id)
     .having(inStockOnly ? sql`${available} > 0` : undefined)
     .orderBy(...order)
