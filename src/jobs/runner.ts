@@ -19,6 +19,8 @@ import { pauseSweep } from "../services/manage-pause";
 import { askForReview } from "../services/reviews";
 import { platformRoleOf } from "../services/admin-shops";
 import { parseRange, reportFile } from "../services/admin-reports";
+import { repeatSweep } from "../services/money";
+import { shopReportFile, summarySweep } from "../services/shop-report";
 import { qrPng } from "../services/manage-setup";
 import * as msg from "../services/messages";
 import { changeStatus, orderInfo, releaseHold, RULES, shopInfo } from "../services/orders";
@@ -202,7 +204,7 @@ export async function sendOutbox(api: Api | null, limit = 20): Promise<number> {
         if (!(await sendReport(reportApi(), row.chatId, row.payload))) {
           await db
             .update(outbox)
-            .set({ status: "dead", lockedUntil: null, lastError: "no longer platform staff" })
+            .set({ status: "dead", lockedUntil: null, lastError: "no longer allowed this file" })
             .where(eq(outbox.id, row.id));
           continue;
         }
@@ -232,9 +234,16 @@ export async function sendReport(
   chatId: number,
   payload: Record<string, unknown>,
 ): Promise<boolean> {
-  const role = await platformRoleOf(chatId);
-  if (!role) return false;
-  const file = await reportFile(parseRange(String(payload.from), String(payload.to)), role);
+  let file;
+  if (typeof payload.shopId === "number") {
+    // A shop's own money file (services/shop-report.ts), for its owner.
+    file = await shopReportFile(payload.shopId, chatId, String(payload.from), String(payload.to));
+    if (!file) return false;
+  } else {
+    const role = await platformRoleOf(chatId);
+    if (!role) return false;
+    file = await reportFile(parseRange(String(payload.from), String(payload.to)), role);
+  }
   // The words under the file in the person's language; the file itself is the same for everyone.
   const lang = (await languagesOf(db, [chatId])).get(chatId) ?? "en";
   await api.sendDocument(chatId, new InputFile(file.data, file.fileName), {
@@ -455,6 +464,8 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
   let adsTurn: Promise<void> | null = null;
   let lastAlerts = 0;
   let alerting: Promise<void> | null = null;
+  let lastSummary = 0;
+  let summing: Promise<void> | null = null;
   let lastResume = 0;
   let lastOverdue = 0;
   let overdue: Promise<void> | null = null;
@@ -509,6 +520,20 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
           )
           .finally(() => {
             resuming = null;
+          });
+      }
+      // Owners' money: this month's rent and other repeating expenses, and the evening and weekly
+      // summaries. Every copy may run it: each is made or sent once by its key.
+      if (!stopped && !summing && Date.now() - lastSummary > 5 * 60_000) {
+        lastSummary = Date.now();
+        summing = repeatSweep()
+          .then(async (made) => {
+            const sent = await summarySweep(new Date(), () => stopped);
+            if (made || sent) log.info("owner money sweep", { made, sent });
+          })
+          .catch((err: unknown) => log.warn("owner money sweep failed", { err }))
+          .finally(() => {
+            summing = null;
           });
       }
       // Paid time (paywall): reminders before a plan ends, and the pause after the grace days.

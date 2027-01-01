@@ -107,7 +107,13 @@ beforeEach(async () => {
     { userId: reviewer!.id, role: "reviewer" },
     { userId: support!.id, role: "support" },
   ]);
-  for (const k of ["signup_proof", "signup_tin", "signup_terms", "signup_approval", "signup_reapply_wait"] as const)
+  for (const k of [
+    "signup_proof",
+    "signup_tin",
+    "signup_terms",
+    "signup_approval",
+    "signup_reapply_wait",
+  ] as const)
     await setSwitch(admin!.id, k, true, null);
 });
 
@@ -173,7 +179,7 @@ describe("the list and the request page", () => {
     let r = await open(admin!, id);
     expect(r.checks).toEqual({ phoneShared: true, phoneUsedBy: [], tinUsedBy: [], missing: [] });
     expect(r.applicant).toMatchObject({ firstName: "Selam", phone: seller!.phone });
-    expect(r.suggestedCode).toBe("bole");
+    expect(r.suggestedCode).toBe("bole-mobile");
 
     // The same phone already owns a shop, and someone else sent the same TIN.
     await makeShop("piassa-phones", seller!, []);
@@ -204,10 +210,10 @@ describe("approve", () => {
     expect(res.status).toBe(200);
     const r = (await res.json()) as Request;
     expect(r.status).toBe("approved");
-    expect(r.shop).toEqual({ code: "bole", status: "setup" });
+    expect(r.shop).toEqual({ code: "bole-mobile", status: "setup" });
     expect(r.decidedBy).toBe("Rahel");
 
-    const [shop] = await db.select().from(shops).where(eq(shops.code, "bole"));
+    const [shop] = await db.select().from(shops).where(eq(shops.code, "bole-mobile"));
     expect(shop).toMatchObject({
       name: "Bole Mobile",
       type: "phones",
@@ -225,14 +231,14 @@ describe("approve", () => {
     expect(audit[0]).toMatchObject({ actorUserId: reviewer!.id, shopId: shop!.id });
 
     // Buyers can't see it yet; the owner can manage it.
-    expect((await call("/v1/shops/bole", as(buyer!))).status).toBe(404);
-    expect((await call("/v1/manage/bole/look", as(seller!))).status).toBe(200);
+    expect((await call("/v1/shops/bole-mobile", as(buyer!))).status).toBe(404);
+    expect((await call("/v1/manage/bole-mobile/look", as(seller!))).status).toBe(200);
 
     const told = (await messagesTo(seller!)).find((m) => m.text.startsWith("Good news"))!;
     expect(told.text).toContain("Good news, Selam! Bole Mobile is approved.");
     // The link to share is the short one; the button opens the app directly.
-    expect(told.text).toContain("http://localhost:4100/bole\n");
-    expect(told.reply_markup!.inline_keyboard[0]![0]!.url).toMatch(/startapp=manage_bole$/);
+    expect(told.text).toContain("http://localhost:4100/bole-mobile\n");
+    expect(told.reply_markup!.inline_keyboard[0]![0]!.url).toMatch(/startapp=manage_bole-mobile$/);
   });
 
   it("once only, even when two staff press Approve at the same moment", async () => {
@@ -246,13 +252,22 @@ describe("approve", () => {
   });
 
   it("the next shop with a taken name gets the next free code", async () => {
-    await makeShop("bole", buyer!, []);
+    await makeShop("bole-mobile", buyer!, []);
     const id = await sendApplication(seller!);
-    expect((await open(admin!, id)).suggestedCode).toBe("bole-mobile");
+    expect((await open(admin!, id)).suggestedCode).toBe("bole-mobile-shop");
     const r = (await (
       await call(`/v1/admin/requests/${id}/approve`, as(admin!, "POST", {}))
     ).json()) as Request;
-    expect(r.shop!.code).toBe("bole-mobile");
+    expect(r.shop!.code).toBe("bole-mobile-shop");
+  });
+
+  it("the link is shown while the name is typed, and skips one that is taken", async () => {
+    const see = async (name: string) =>
+      (await call(`/v1/apply/link?name=${encodeURIComponent(name)}`, as(seller!))).json();
+    expect(await see("Zeki Car")).toEqual({ code: "zeki-car", link: "http://localhost:4100/zeki-car" });
+    await makeShop("zeki-car", buyer!, []);
+    expect(await see("zeki  car")).toMatchObject({ code: "zeki-car-shop" });
+    expect(await see("🙂🙂")).toEqual({ code: null, link: null });
   });
 });
 
@@ -267,8 +282,8 @@ describe("review findings (3b)", () => {
     expect((await call(`/v1/admin/requests/${id}/approve`, as(admin!, "POST", {}))).status).toBe(200);
   });
 
-  it("a name with no Latin letters whose only code is taken still opens and gets a random code", async () => {
-    const id = await sendApplication(seller!, { shopName: "ቦሌ ሞባይል" });
+  it("a name with no letters to spell whose only code is taken still opens and gets a random code", async () => {
+    const id = await sendApplication(seller!, { shopName: "🙂🙂🙂" });
     await makeShop(`shop-${id}`, buyer!, []);
     const r = await open(admin!, id);
     expect(r.suggestedCode).toMatch(new RegExp(`^shop-${id}-[a-z0-9]{4}$`));
@@ -288,7 +303,7 @@ describe("review findings (3b)", () => {
     ]);
     expect([ra.status, rb.status]).toEqual([200, 200]);
     const codes = (await db.select({ code: shops.code }).from(shops)).map((s) => s.code).sort();
-    expect(codes).toEqual(["bole", "bole-mobile"]);
+    expect(codes).toEqual(["bole-mobile", "bole-mobile-shop"]);
   });
 
   // Step 3d: support staff now open the admin to look at shops, but still never see requests.
@@ -359,13 +374,20 @@ describe("ask for more and decline", () => {
 });
 
 describe("shop codes from names (plan section 3.1)", () => {
-  it("shortest first, then numbered; never reserved, never starting with a digit", () => {
-    expect(codeCandidates("Bole Mobile", 7).slice(0, 3)).toEqual(["bole", "bole-mobile", "bole-mobile-2"]);
-    expect(codeCandidates("ቦሌ ሞባይል", 7)).toEqual(["shop-7"]);
-    expect(codeCandidates("4G Phones", 7)[0]).toBe("shop-4g");
+  it("the whole name first, then numbered; never reserved, never starting with a digit", () => {
+    expect(codeCandidates("Zeki Car", 7).slice(0, 3)).toEqual(["zeki-car", "zeki-car-shop", "zeki-car-2"]);
+    expect(codeCandidates("ዘኪ መኪና", 7)[0]).toBe("zeki-mekina");
+    expect(codeCandidates("ቦሌ ሞባይል", 7)[0]).toBe("bole-mobayl");
+    expect(codeCandidates("Kidus's Fashion", 7)[0]).toBe("kiduss-fashion");
+    expect(codeCandidates("🙂", 7)).toEqual(["shop-7"]);
+    expect(codeCandidates("4G Phones", 7)[0]).toBe("shop-4g-phones");
     expect(codeCandidates("Shop", 7)[0]).toBe("shop-2");
-    expect(codeCandidates("Apply Now", 7)).not.toContain("apply-now");
-    expect(codeCandidates("Café Ëlla", 7)[0]).toBe("cafe");
+    expect(codeCandidates("Products", 7)[0]).toBe("products-shop");
+    expect(codeCandidates("Apply Now", 7)).toEqual(["shop-7"]);
+    expect(codeCandidates("Café Ëlla", 7)[0]).toBe("cafe-ella");
+    expect(codeCandidates("A very long shop name that keeps going and going", 7)[0]).toBe(
+      "a-very-long-shop-name-that",
+    );
     for (const c of codeCandidates("A very long shop name that keeps going and going", 7))
       expect(c.length).toBeLessThanOrEqual(30);
   });

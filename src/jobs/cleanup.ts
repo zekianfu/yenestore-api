@@ -116,7 +116,9 @@ async function usedKeys(folder: Folder, keys: string[], legacy: Set<string>) {
         : await db.execute<{ k: string }>(sql`
           select k from unnest(array[${list}]::text[]) as k
           where exists (select 1 from payments p
-                        where p.shop_id = split_part(k, '/', 2)::int and p.receipt_key = k)`);
+                        where p.shop_id = split_part(k, '/', 2)::int and p.receipt_key = k)
+             or exists (select 1 from money_entries e
+                        where e.shop_id = split_part(k, '/', 2)::int and e.receipt_key = k)`);
   for (const r of rows) used.add(r.k);
   return used;
 }

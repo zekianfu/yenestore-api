@@ -134,6 +134,7 @@ import {
   IMAGE_TYPES,
   readPaper,
   type ImageType,
+  mediaUrl,
 } from "../services/storage";
 import { parseRange, queueReportFile, report } from "../services/admin-reports";
 import {
@@ -186,13 +187,34 @@ import {
   unblockBuyer,
   type OrderFilter,
 } from "../services/admin-orders";
-import type { PlatformRole } from "../db/schema";
+import { ENTRY_CATEGORIES, type PlatformRole } from "../db/schema";
+import {
+  addEntry,
+  entryList,
+  entryReceiptKey,
+  homePage,
+  moneyPage,
+  moneySettings,
+  periodOf,
+  repeats,
+  saveMoneySettings,
+  seesProfit,
+  setCosts,
+  stockArrived,
+  stockPage,
+  stopRepeat,
+  voidEntry,
+} from "../services/money";
+import { creditBook, creditPerson, giveCredit, receivePayment, remind, voidMove } from "../services/credit";
+import { closeDay, dayPage, saleDetail, sell, voidSale } from "../services/shop-sales";
+import { queueShopReport } from "../services/shop-report";
 import {
   approveRequest,
   askForMore,
   declineRequest,
   getRequest,
   listRequests,
+  previewLink,
   requestPaper,
   requirePlatform,
 } from "../services/admin-applications";
@@ -801,6 +823,12 @@ const productParam = (c: Context) => {
 
 // Up to 1 billion ETB a unit, so 20 lines × 100 units stay well inside exact JS numbers.
 const santim = z.number().int().positive().max(100_000_000_000);
+const costSantim = z.number().int().min(0).max(100_000_000_000);
+/** Item costs are the owner's (and managers', when allowed): anyone else can't set them unseen. */
+function refuseCosts(input: { variants: Array<{ costSantim?: number | null }> }) {
+  if (input.variants.some((v) => v.costSantim !== undefined))
+    throw new ApiError(403, "forbidden", "Only the owner can change what items cost.");
+}
 const productBody = z.object({
   name: z.string().max(120),
   categoryId: positiveInt.nullable(),
@@ -814,6 +842,7 @@ const productBody = z.object({
         options: z.array(z.string().max(40)).max(2),
         priceSantim: santim,
         wasPriceSantim: santim.nullable().optional(),
+        costSantim: costSantim.nullable().optional(),
         onHand: z.number().int().min(0).max(1_000_000),
         onHandSeen: z.number().int().min(0).max(1_000_000).optional(),
       }),
@@ -841,25 +870,29 @@ v1.get("/manage/:code/products", async (c) => {
 });
 
 v1.get("/manage/:code/products/:publicId", async (c) => {
-  const { shopId } = await requireMember(c.get("user").id, codeParam(c));
-  return c.json(await manageProduct(shopId, productParam(c)));
+  const { shopId, role } = await requireMember(c.get("user").id, codeParam(c));
+  return c.json(await manageProduct(shopId, productParam(c), await seesProfit(shopId, role)));
 });
 
 v1.post("/manage/:code/products", async (c) => {
   const user = c.get("user");
-  const { shop, shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const { shop, shopId, role } = await requireMember(user.id, codeParam(c), EDITORS);
   const input = await body(c, productBody);
+  const profit = await seesProfit(shopId, role);
+  if (!profit) refuseCosts(input);
   const { publicId } = await createProduct(shop, shopId, user.id, input);
-  return c.json(await manageProduct(shopId, publicId), 201);
+  return c.json(await manageProduct(shopId, publicId, profit), 201);
 });
 
 v1.put("/manage/:code/products/:publicId", async (c) => {
   const user = c.get("user");
-  const { shop, shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const { shop, shopId, role } = await requireMember(user.id, codeParam(c), EDITORS);
   const publicId = productParam(c);
   const input = await body(c, productBody);
+  const profit = await seesProfit(shopId, role);
+  if (!profit) refuseCosts(input);
   await updateProduct(shop, shopId, user.id, publicId, input);
-  return c.json(await manageProduct(shopId, publicId));
+  return c.json(await manageProduct(shopId, publicId, profit));
 });
 
 // Delete a product: owner and managers (EDITORS), like editing it. Can't be undone.
@@ -880,6 +913,298 @@ v1.post("/manage/:code/categories", async (c) => {
 v1.get("/manage/:code/low-stock", async (c) => {
   const { shop, shopId } = await requireMember(c.get("user").id, codeParam(c));
   return c.json({ items: await runningLow(shop, shopId) });
+});
+
+// ── Manage: the shop's own money (owner CMS, 1 Jan 2027) ─────
+// Everyone on the team sells, writes down credit paid back and closes the day. The owner and
+// managers see and change the books; item costs and profit follow seesProfit (services/money.ts).
+
+const moneyId = (c: Context, name: string) => {
+  const n = positiveInt.max(2_000_000_000).safeParse(c.req.param(name));
+  if (!n.success) throw new ApiError(404, "not_found", "Not found.");
+  return n.data;
+};
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const paidWithBody = z.enum(["cash", "telebirr", "bank"]);
+const personBody = z.union([
+  z.object({ id: positiveInt }),
+  z.object({ name: z.string().max(80), phone: z.string().max(30).nullable().optional() }),
+]);
+const periodQuery = z.object({
+  period: z.enum(["today", "week", "month", "dates"]).default("month"),
+  from: z.string().max(10).optional(),
+  to: z.string().max(10).optional(),
+  only: z.enum(["in", "out"]).optional(),
+});
+const periodAsked = (c: Context) => {
+  const q = periodQuery.safeParse(c.req.query());
+  if (!q.success) throw new ApiError(422, "validation_failed", "Pick a start date and an end date.");
+  return q.data;
+};
+/** A generous limit on writing, so a stuck phone or a script can't fill a shop's books. */
+async function writeLimit(userId: number) {
+  const ok = await sharedRateLimit(`money:${userId}`, { limit: 300, windowMs: 10 * 60_000 });
+  if (!ok.ok) throw new ApiError(429, "rate_limited", "Too many changes in a short time. Please wait.");
+}
+
+v1.get("/manage/:code/home", async (c) => {
+  const { shop, shopId, role } = await requireMember(c.get("user").id, codeParam(c));
+  return c.json(await homePage(shop, shopId, role));
+});
+
+v1.get("/manage/:code/money", async (c) => {
+  const { shopId, role } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  return c.json(await moneyPage(shopId, role, periodAsked(c)));
+});
+
+v1.get("/manage/:code/money/settings", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), OWNER);
+  return c.json(await moneySettings(shopId));
+});
+
+v1.put("/manage/:code/money/settings", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), OWNER);
+  const input = await body(
+    c,
+    z
+      .object({
+        managersSeeProfit: z.boolean(),
+        eveningSummary: z.boolean(),
+        weeklySummary: z.boolean(),
+        lowStockAlerts: z.boolean(),
+      })
+      .partial()
+      .refine((p) => Object.keys(p).length > 0),
+  );
+  return c.json(await saveMoneySettings(shopId, user.id, input));
+});
+
+v1.post("/manage/:code/money/excel", async (c) => {
+  const user = c.get("user");
+  const { shopId, role } = await requireMember(user.id, codeParam(c), EDITORS);
+  if (!(await seesProfit(shopId, role))) throw new ApiError(403, "forbidden", "Not available.");
+  const limited = await sharedRateLimit(`shop-excel:${user.id}`, { limit: 6, windowMs: 10 * 60_000 });
+  if (!limited.ok)
+    throw new ApiError(429, "rate_limited", "A few files were sent already. Please wait a few minutes.");
+  const { range } = periodOf(periodAsked(c).period, c.req.query("from"), c.req.query("to"));
+  return c.json(await queueShopReport(shopId, user.id, range), 201);
+});
+
+v1.get("/manage/:code/entries", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  return c.json(await entryList(shopId, periodAsked(c)));
+});
+
+v1.post("/manage/:code/entries", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const input = await body(
+    c,
+    z.object({
+      kind: z.enum(["expense", "sale", "stock"]),
+      category: z.enum(ENTRY_CATEGORIES).nullable(),
+      amountSantim: santim,
+      day,
+      paidWith: paidWithBody,
+      note: z.string().max(200).nullable().optional(),
+      receiptKey: z.string().max(200).nullable().optional(),
+      everyMonth: z.boolean().optional(),
+    }),
+  );
+  await writeLimit(user.id);
+  return c.json(await addEntry(shopId, user.id, input), 201);
+});
+
+v1.post("/manage/:code/entries/upload", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const { contentType } = await body(c, z.object({ contentType: imageType }));
+  const limited = await sharedRateLimit(`entry-upload:${user.id}`, { limit: 40, windowMs: 10 * 60_000 });
+  if (!limited.ok) throw new ApiError(429, "rate_limited", "Too many photos in a short time. Please wait.");
+  return c.json(await createReceiptUpload(shopId, contentType));
+});
+
+v1.get("/manage/:code/entries/:id/receipt", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  return paperResponse(await readPaper(await entryReceiptKey(shopId, moneyId(c, "id"))));
+});
+
+v1.delete("/manage/:code/entries/:id", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  await voidEntry(shopId, user.id, moneyId(c, "id"), c.req.query("stop") === "1");
+  return c.json({ ok: true });
+});
+
+v1.get("/manage/:code/repeats", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  return c.json({ repeats: await repeats(shopId) });
+});
+
+v1.delete("/manage/:code/repeats/:id", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  await stopRepeat(shopId, user.id, moneyId(c, "id"));
+  return c.json({ ok: true });
+});
+
+v1.get("/manage/:code/credit", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c));
+  return c.json(await creditBook(shopId));
+});
+
+v1.post("/manage/:code/credit", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const input = await body(
+    c,
+    z.object({
+      person: personBody,
+      amountSantim: santim,
+      dueDay: day.nullable().optional(),
+      note: z.string().max(200).nullable().optional(),
+    }),
+  );
+  await writeLimit(user.id);
+  return c.json(await giveCredit(shopId, user.id, input), 201);
+});
+
+v1.get("/manage/:code/credit/:id", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c));
+  return c.json(await creditPerson(shopId, moneyId(c, "id")));
+});
+
+v1.post("/manage/:code/credit/:id/paid", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c));
+  const input = await body(c, z.object({ amountSantim: santim, paidWith: paidWithBody }));
+  await writeLimit(user.id);
+  const id = moneyId(c, "id");
+  await receivePayment(shopId, user.id, id, input);
+  return c.json(await creditPerson(shopId, id));
+});
+
+v1.post("/manage/:code/credit/:id/remind", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const id = moneyId(c, "id");
+  await remind(shop, shopId, user.id, id);
+  return c.json(await creditPerson(shopId, id));
+});
+
+v1.delete("/manage/:code/credit/:id/moves/:moveId", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const id = moneyId(c, "id");
+  await voidMove(shopId, user.id, id, moneyId(c, "moveId"));
+  return c.json(await creditPerson(shopId, id));
+});
+
+v1.post("/manage/:code/sales", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId } = await requireMember(user.id, codeParam(c));
+  const money = z.number().int().min(0).max(1_000_000_000_000);
+  const input = await body(
+    c,
+    z.object({
+      clientKey: z.string().min(8).max(40),
+      items: z
+        .array(z.object({ variantId: positiveInt, qty: z.number().int().min(1).max(1000) }))
+        .min(1)
+        .max(50),
+      discountSantim: money,
+      totalSantim: money,
+      cashSantim: money,
+      telebirrSantim: money,
+      creditSantim: money,
+      person: personBody.nullable().optional(),
+      dueDay: day.nullable().optional(),
+    }),
+  );
+  await writeLimit(user.id);
+  return c.json(await sell(shop, shopId, user.id, input), 201);
+});
+
+v1.get("/manage/:code/sales/:id", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c));
+  return c.json(await saleDetail(shopId, moneyId(c, "id")));
+});
+
+v1.delete("/manage/:code/sales/:id", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId, role } = await requireMember(user.id, codeParam(c));
+  await voidSale(shop, shopId, user.id, role, moneyId(c, "id"));
+  return c.json({ ok: true });
+});
+
+v1.get("/manage/:code/day", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c));
+  return c.json(await dayPage(shopId));
+});
+
+v1.post("/manage/:code/day", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c));
+  const money = z.number().int().min(0).max(1_000_000_000_000);
+  const input = await body(
+    c,
+    z.object({
+      openingSantim: money,
+      countedSantim: money,
+      // Below zero when more cash was paid out than came in.
+      expectedSantim: z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000),
+      note: z.string().max(200).nullable().optional(),
+    }),
+  );
+  await writeLimit(user.id);
+  return c.json(await closeDay(shopId, user.id, input));
+});
+
+v1.get("/manage/:code/stock", async (c) => {
+  const { shop, shopId, role } = await requireMember(c.get("user").id, codeParam(c));
+  const page = await stockPage(shop, shopId, role);
+  return c.json({
+    ...page,
+    items: page.items.map(({ photoKey, ...i }) => ({ ...i, photo: mediaUrl(photoKey) })),
+  });
+});
+
+v1.put("/manage/:code/stock/costs", async (c) => {
+  const user = c.get("user");
+  const { shopId, role } = await requireMember(user.id, codeParam(c), EDITORS);
+  if (!(await seesProfit(shopId, role)))
+    throw new ApiError(403, "forbidden", "Only the owner can change what items cost.");
+  const { costs } = await body(
+    c,
+    z.object({
+      costs: z
+        .array(z.object({ variantId: positiveInt, costSantim: costSantim.nullable() }))
+        .min(1)
+        .max(200),
+    }),
+  );
+  await writeLimit(user.id);
+  await setCosts(shopId, user.id, costs);
+  return c.json({ ok: true });
+});
+
+v1.post("/manage/:code/stock/arrived", async (c) => {
+  const user = c.get("user");
+  const { shopId, role } = await requireMember(user.id, codeParam(c), EDITORS);
+  const input = await body(
+    c,
+    z.object({
+      variantId: positiveInt,
+      qty: z.number().int().min(1).max(100_000),
+      unitCostSantim: costSantim.nullable().optional(),
+      paidWith: paidWithBody.nullable().optional(),
+    }),
+  );
+  if (input.unitCostSantim != null && !(await seesProfit(shopId, role)))
+    throw new ApiError(403, "forbidden", "Only the owner can change what items cost.");
+  await writeLimit(user.id);
+  return c.json(await stockArrived(shopId, user.id, input));
 });
 
 // ── Verified badge (decided 26 Dec): the owner's progress and applying ──
@@ -1165,6 +1490,16 @@ v1.post("/join/:token", async (c) => {
 // ── Applying to open a shop (plan section 4.1, step 3a) ──────
 
 v1.get("/apply", async (c) => c.json(await getApplication(c.get("user").id)));
+
+// The shop link a name would get, shown under the name while it is typed.
+v1.get("/apply/link", async (c) => {
+  const limited = await sharedRateLimit(`code-check:${c.get("user").id}`, {
+    limit: 120,
+    windowMs: 10 * 60_000,
+  });
+  if (!limited.ok) throw new ApiError(429, "rate_limited", "Too many checks. Please wait a moment.");
+  return c.json(await previewLink(c.req.query("name") ?? ""));
+});
 
 v1.put("/apply", async (c) => {
   const user = c.get("user");

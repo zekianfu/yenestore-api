@@ -20,6 +20,7 @@ import { ApiError } from "../lib/errors";
 import { newOrderPublicId } from "../lib/ids";
 import { both } from "../lib/say";
 import { maskPhone } from "../lib/text";
+import { keepOrderCosts, moneySettings } from "./money";
 import { deliveryFee } from "./manage-delivery";
 import * as msg from "./messages";
 import { cancelJobs, queueMessage, scheduleJob } from "./queue";
@@ -586,6 +587,9 @@ export async function changeStatus(
       note: to === "cancelled" ? (cancel?.reason ?? null) : null,
     });
 
+    // The sale happens now: keep what each item cost the shop today, for its profit.
+    if (to === "delivered") await keepOrderCosts(tx, shopId, order.id);
+
     // Timed work that no longer applies.
     if (to !== "new") {
       await cancelJobs(tx, [
@@ -639,7 +643,7 @@ export async function changeStatus(
       }
       // Running low: only those who can restock, in one message however many items it is.
       const items = await lowItems(tx, shopId, low);
-      if (items.length > 0) {
+      if (items.length > 0 && (await moneySettings(shopId, tx)).lowStockAlerts) {
         for (const editorId of await stockRecipients(shopId, tx)) {
           await queueMessage(tx, msg.staffLowStock(editorId, si, info, items));
         }
@@ -692,7 +696,7 @@ export async function cancelByBuyer(shop: Shop, shopId: ShopId, buyerId: number,
 }
 
 /** A version that confirming an order left at or under the shop's "running low" number. */
-interface LowLine {
+export interface LowLine {
   variantId: number;
   /** In stock after the confirm. */
   left: number;
@@ -762,7 +766,7 @@ async function takeStock(
  * The names to put in a "running low" message: the product's name and choices as they are today.
  * Like the owner's "Running low" list, it leaves out hidden products and removed versions.
  */
-async function lowItems(tx: Tx, shopId: ShopId, low: LowLine[]): Promise<msg.LowItem[]> {
+export async function lowItems(tx: Tx, shopId: ShopId, low: LowLine[]): Promise<msg.LowItem[]> {
   if (low.length === 0) return [];
   const rows = await tx
     .select({ variantId: variants.id, name: products.name, options: variants.options })

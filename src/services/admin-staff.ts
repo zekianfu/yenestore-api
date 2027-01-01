@@ -276,7 +276,7 @@ export async function dropStaffMessages(tx: Conn, userId: number, role: Platform
   if (role === "super_admin") return;
   const which =
     role === null
-      ? sql`(method = 'sendReport' or dedupe_key ~ '^app[0-9]+:staff:' or dedupe_key ~ '^staff-join:')`
+      ? sql`((method = 'sendReport' and not payload ? 'shopId') or dedupe_key ~ '^app[0-9]+:staff:' or dedupe_key ~ '^staff-join:')`
       : role === "support"
         ? sql`(dedupe_key ~ '^app[0-9]+:staff:' or dedupe_key ~ '^staff-join:')`
         : sql`dedupe_key ~ '^staff-join:'`;

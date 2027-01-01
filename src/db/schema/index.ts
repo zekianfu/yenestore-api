@@ -534,6 +534,8 @@ export const variants = pgTable(
      * beside the price, with the percent off. Null = no discount. Buyers always pay priceSantim.
      */
     wasPriceSantim: bigint({ mode: "number" }),
+    /** What one of these costs the shop. Never sent to buyers. Null = the owner hasn't said. */
+    costSantim: bigint({ mode: "number" }),
     /** When the current discount started (or its price last dropped): "discounts" for followers. */
     discountSince: ts(),
     active: boolean().notNull().default(true),
@@ -548,6 +550,7 @@ export const variants = pgTable(
     }),
     index("variants_product_idx").on(t.productId),
     check("variants_price", sql`${t.priceSantim} > 0`),
+    check("variants_cost", sql`${t.costSantim} is null or ${t.costSantim} >= 0`),
     check("variants_was_price", sql`${t.wasPriceSantim} is null or ${t.wasPriceSantim} > ${t.priceSantim}`),
   ],
 );
@@ -692,6 +695,8 @@ export const orderItems = pgTable(
     unitPriceSantim: bigint({ mode: "number" }).notNull(),
     qty: smallint().notNull(),
     lineTotalSantim: bigint({ mode: "number" }).notNull(),
+    /** What one cost the shop when the order was delivered (the sale). Null = not known then. */
+    unitCostSantim: bigint({ mode: "number" }),
   },
   (t) => [
     foreignKey({
@@ -1429,5 +1434,293 @@ export const interestHides = pgTable(
     ),
     index("interest_hides_user_idx").on(t.userId, t.createdAt),
     index("interest_hides_time_idx").on(t.createdAt),
+  ],
+);
+
+// ── The shop's own money (owner CMS, 1 Jan 2027) ─────────────
+//
+// What the owner writes down about their own business. Yene Store never holds or moves this money.
+// Every row belongs to one shop. Nothing is deleted: a mistake is taken back (voided_at), so a day
+// that was counted can always be explained. Days are Addis Ababa days.
+
+export const entryKind = pgEnum("entry_kind", ["expense", "sale", "stock"]);
+export const paidWith = pgEnum("paid_with", ["cash", "telebirr", "bank"]);
+export const ENTRY_CATEGORIES = [
+  "rent",
+  "salaries",
+  "riders",
+  "packaging",
+  "ads",
+  "phone",
+  "tax",
+  "other",
+] as const;
+export const entryCategory = pgEnum("entry_category", ENTRY_CATEGORIES);
+
+/** One shop's choices for its money pages. No row = the defaults below. */
+export const shopMoneySettings = pgTable("shop_money_settings", {
+  shopId: integer()
+    .primaryKey()
+    .references(() => shops.id),
+  /** Managers see item costs and profit too. The owner always does; staff never do. */
+  managersSeeProfit: boolean().notNull().default(false),
+  eveningSummary: boolean().notNull().default(true),
+  weeklySummary: boolean().notNull().default(true),
+  lowStockAlerts: boolean().notNull().default(true),
+  updatedAt: createdAt(),
+});
+
+/** An expense that comes back every month (rent, salaries). Each month's entry is made from it. */
+export const entryRepeats = pgTable(
+  "entry_repeats",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    category: entryCategory().notNull(),
+    amountSantim: bigint({ mode: "number" }).notNull(),
+    paidWith: paidWith().notNull(),
+    note: varchar({ length: 200 }),
+    /** The day it was first paid on; a 31st falls on the last day of shorter months. */
+    dayOfMonth: smallint().notNull(),
+    nextDay: date({ mode: "string" }).notNull(),
+    stoppedAt: ts(),
+    createdBy: bigint({ mode: "number" }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("entry_repeats_shop_id_key").on(t.shopId, t.id),
+    index("entry_repeats_due_idx")
+      .on(t.nextDay)
+      .where(sql`${t.stoppedAt} is null`),
+    check("entry_repeats_values", sql`${t.amountSantim} > 0 and ${t.dayOfMonth} between 1 and 31`),
+  ],
+);
+
+/** Money out (expense), a sale with no items listed (sale), or goods bought to sell (stock). */
+export const moneyEntries = pgTable(
+  "money_entries",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    kind: entryKind().notNull(),
+    /** Only expenses have one. */
+    category: entryCategory(),
+    amountSantim: bigint({ mode: "number" }).notNull(),
+    day: date({ mode: "string" }).notNull(),
+    paidWith: paidWith().notNull(),
+    note: varchar({ length: 200 }),
+    /** A photo of the paper receipt, in the private bucket (b/<shop>/…). */
+    receiptKey: varchar({ length: 120 }),
+    repeatId: integer(),
+    /** For goods bought: what arrived. */
+    variantId: integer(),
+    qty: integer(),
+    createdBy: bigint({ mode: "number" }).notNull(),
+    createdAt: createdAt(),
+    voidedAt: ts(),
+    voidedBy: bigint({ mode: "number" }),
+  },
+  (t) => [
+    unique("money_entries_shop_id_key").on(t.shopId, t.id),
+    // A month's rent is made once, whatever happens.
+    uniqueIndex("money_entries_repeat_key").on(t.repeatId, t.day),
+    foreignKey({
+      name: "money_entries_repeat_fk",
+      columns: [t.shopId, t.repeatId],
+      foreignColumns: [entryRepeats.shopId, entryRepeats.id],
+    }),
+    foreignKey({
+      name: "money_entries_variant_fk",
+      columns: [t.shopId, t.variantId],
+      foreignColumns: [variants.shopId, variants.id],
+    }),
+    index("money_entries_shop_day_idx").on(t.shopId, t.day),
+    check("money_entries_amount", sql`${t.amountSantim} > 0`),
+    check("money_entries_category", sql`(${t.kind} = 'expense') = (${t.category} is not null)`),
+    check(
+      "money_entries_stock",
+      sql`(${t.variantId} is null) = (${t.qty} is null) and (${t.qty} is null or ${t.qty} > 0)`,
+    ),
+  ],
+);
+
+/** People who buy on credit (ዱቤ), as the shop knows them. */
+export const creditPeople = pgTable(
+  "credit_people",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    name: varchar({ length: 80 }).notNull(),
+    phone: varchar({ length: 20 }),
+    remindedAt: ts(),
+    createdBy: bigint({ mode: "number" }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("credit_people_shop_id_key").on(t.shopId, t.id),
+    uniqueIndex("credit_people_phone_key").on(t.shopId, t.phone),
+  ],
+);
+
+/** A sale in the shop itself, not through Yene Store. */
+export const shopSales = pgTable(
+  "shop_sales",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    branchId: integer().notNull(),
+    day: date({ mode: "string" }).notNull(),
+    subtotalSantim: bigint({ mode: "number" }).notNull(),
+    discountSantim: bigint({ mode: "number" }).notNull().default(0),
+    totalSantim: bigint({ mode: "number" }).notNull(),
+    cashSantim: bigint({ mode: "number" }).notNull().default(0),
+    telebirrSantim: bigint({ mode: "number" }).notNull().default(0),
+    creditSantim: bigint({ mode: "number" }).notNull().default(0),
+    personId: integer(),
+    /** The phone's own id for this sale, so pressing Save twice records it once. */
+    clientKey: varchar({ length: 40 }).notNull(),
+    soldBy: bigint({ mode: "number" }).notNull(),
+    createdAt: createdAt(),
+    voidedAt: ts(),
+    voidedBy: bigint({ mode: "number" }),
+  },
+  (t) => [
+    unique("shop_sales_shop_id_key").on(t.shopId, t.id),
+    unique("shop_sales_client_key").on(t.shopId, t.clientKey),
+    foreignKey({
+      name: "shop_sales_branch_fk",
+      columns: [t.shopId, t.branchId],
+      foreignColumns: [branches.shopId, branches.id],
+    }),
+    foreignKey({
+      name: "shop_sales_person_fk",
+      columns: [t.shopId, t.personId],
+      foreignColumns: [creditPeople.shopId, creditPeople.id],
+    }),
+    index("shop_sales_shop_day_idx").on(t.shopId, t.day),
+    check(
+      "shop_sales_amounts",
+      sql`${t.discountSantim} >= 0 and ${t.cashSantim} >= 0 and ${t.telebirrSantim} >= 0 and ${t.creditSantim} >= 0
+        and ${t.totalSantim} > 0 and ${t.totalSantim} = ${t.subtotalSantim} - ${t.discountSantim}
+        and ${t.totalSantim} = ${t.cashSantim} + ${t.telebirrSantim} + ${t.creditSantim}`,
+    ),
+    check("shop_sales_credit", sql`(${t.creditSantim} > 0) = (${t.personId} is not null)`),
+  ],
+);
+
+export const shopSaleItems = pgTable(
+  "shop_sale_items",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer().notNull(),
+    saleId: integer().notNull(),
+    variantId: integer().notNull(),
+    productName: varchar({ length: 120 }).notNull(),
+    options: jsonb().$type<string[]>().notNull().default([]),
+    unitPriceSantim: bigint({ mode: "number" }).notNull(),
+    /** What one cost the shop on the day it was sold. Null = not known then. */
+    unitCostSantim: bigint({ mode: "number" }),
+    qty: smallint().notNull(),
+    lineTotalSantim: bigint({ mode: "number" }).notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "shop_sale_items_sale_fk",
+      columns: [t.shopId, t.saleId],
+      foreignColumns: [shopSales.shopId, shopSales.id],
+    }),
+    foreignKey({
+      name: "shop_sale_items_variant_fk",
+      columns: [t.shopId, t.variantId],
+      foreignColumns: [variants.shopId, variants.id],
+    }),
+    index("shop_sale_items_sale_idx").on(t.saleId),
+    index("shop_sale_items_variant_idx").on(t.variantId),
+    check(
+      "shop_sale_items_amounts",
+      sql`${t.qty} > 0 and ${t.unitPriceSantim} > 0 and ${t.lineTotalSantim} = ${t.unitPriceSantim} * ${t.qty}`,
+    ),
+  ],
+);
+
+export const creditKind = pgEnum("credit_kind", ["given", "paid"]);
+
+/** The credit book: goods given on credit, and money paid back. What is owed is given − paid. */
+export const creditMoves = pgTable(
+  "credit_moves",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer().notNull(),
+    personId: integer().notNull(),
+    kind: creditKind().notNull(),
+    amountSantim: bigint({ mode: "number" }).notNull(),
+    day: date({ mode: "string" }).notNull(),
+    /** For credit given: when it should be paid back. */
+    dueDay: date({ mode: "string" }),
+    /** For money paid back. */
+    paidWith: paidWith(),
+    /** Given in a shop sale: taking the sale back takes this back. Null = an older debt written in. */
+    saleId: integer(),
+    note: varchar({ length: 200 }),
+    createdBy: bigint({ mode: "number" }).notNull(),
+    createdAt: createdAt(),
+    voidedAt: ts(),
+    voidedBy: bigint({ mode: "number" }),
+  },
+  (t) => [
+    foreignKey({
+      name: "credit_moves_person_fk",
+      columns: [t.shopId, t.personId],
+      foreignColumns: [creditPeople.shopId, creditPeople.id],
+    }),
+    foreignKey({
+      name: "credit_moves_sale_fk",
+      columns: [t.shopId, t.saleId],
+      foreignColumns: [shopSales.shopId, shopSales.id],
+    }),
+    index("credit_moves_person_idx").on(t.personId),
+    index("credit_moves_shop_day_idx").on(t.shopId, t.day),
+    check("credit_moves_amount", sql`${t.amountSantim} > 0`),
+    check("credit_moves_paid", sql`(${t.kind} = 'paid') = (${t.paidWith} is not null)`),
+  ],
+);
+
+/** The cash counted at the end of a day, against what should be in the drawer. */
+export const dayClosings = pgTable(
+  "day_closings",
+  {
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    day: date({ mode: "string" }).notNull(),
+    /** Everything from this moment to closedAt was counted: the last closing, or the day's start. */
+    since: ts().notNull(),
+    openingSantim: bigint({ mode: "number" }).notNull(),
+    cashOrdersSantim: bigint({ mode: "number" }).notNull(),
+    cashSalesSantim: bigint({ mode: "number" }).notNull(),
+    /** Credit paid back in cash. */
+    cashCreditSantim: bigint({ mode: "number" }).notNull(),
+    paidOutSantim: bigint({ mode: "number" }).notNull(),
+    expectedSantim: bigint({ mode: "number" }).notNull(),
+    countedSantim: bigint({ mode: "number" }).notNull(),
+    note: varchar({ length: 200 }),
+    closedBy: bigint({ mode: "number" }).notNull(),
+    closedAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.shopId, t.day] }),
+    check("day_closings_amounts", sql`${t.openingSantim} >= 0 and ${t.countedSantim} >= 0`),
+    check(
+      "day_closings_expected",
+      sql`${t.expectedSantim} = ${t.openingSantim} + ${t.cashOrdersSantim} + ${t.cashSalesSantim} + ${t.cashCreditSantim} - ${t.paidOutSantim}`,
+    ),
   ],
 );

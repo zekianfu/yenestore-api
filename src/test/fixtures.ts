@@ -40,7 +40,8 @@ export async function resetDb() {
     variant_stock, variants, product_photos, products, categories, delivery_zones, branches,
     applications, shop_invites, shop_members, shop_codes, platform_staff, platform_invites, feature_switches,
     platform_settings, broadcasts, payments, plans, reviews, rate_limits, alert_items, item_alerts, reports,
-    shop_follows, shop_posts, shop_follow_state, verify_requests, requests,
+    day_closings, credit_moves, shop_sale_items, shop_sales, credit_people, money_entries, entry_repeats,
+    shop_money_settings, shop_follows, shop_posts, shop_follow_state, verify_requests, requests,
     shops, users restart identity cascade`);
   // Shop kinds: exactly the built-in ones the migration made (its own INSERT, run again), so a
   // test that edits or adds a kind can't change the next test, or the next file.

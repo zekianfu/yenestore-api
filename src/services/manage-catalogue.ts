@@ -58,6 +58,8 @@ export interface VariantInput {
   priceSantim: number;
   /** The price before a discount, to show crossed out; null or absent = no discount. */
   wasPriceSantim?: number | null;
+  /** What one costs the shop; absent = leave as it is (people who may not see it never send it). */
+  costSantim?: number | null;
   /** Stock on hand in the shop's main branch. */
   onHand: number;
   /** The on-hand number the editor showed; stock is only overwritten if it is still that. */
@@ -207,6 +209,7 @@ async function insertVariant(
       options: v.options,
       priceSantim: v.priceSantim,
       wasPriceSantim: v.wasPriceSantim ?? null,
+      costSantim: v.costSantim ?? null,
       discountSince: v.wasPriceSantim != null ? sql`now()` : null,
       sort,
     })
@@ -427,6 +430,7 @@ export async function updateProduct(
             options: v.options,
             priceSantim: v.priceSantim,
             wasPriceSantim: v.wasPriceSantim ?? null,
+            ...(v.costSantim === undefined ? {} : { costSantim: v.costSantim }),
             // A new discount, or a lower price on one, is news; the same discount saved again isn't.
             discountSince:
               v.wasPriceSantim == null
@@ -658,7 +662,7 @@ export async function manageProducts(
 }
 
 /** One product as the editor needs it: exact stock and what new orders hold. */
-export async function manageProduct(shopId: ShopId, publicId: string) {
+export async function manageProduct(shopId: ShopId, publicId: string, withCost = false) {
   // The version is read with the product itself, so it always matches what the editor shows.
   const [p] = await db
     .select({ ...getTableColumns(products), version: versionOf })
@@ -677,6 +681,7 @@ export async function manageProduct(shopId: ShopId, publicId: string) {
         options: variants.options,
         priceSantim: variants.priceSantim,
         wasPriceSantim: variants.wasPriceSantim,
+        ...(withCost ? { costSantim: variants.costSantim } : {}),
         onHand: sql<number>`coalesce(sum(${variantStock.onHand}), 0)::int`,
         held: sql<number>`coalesce(sum(${variantStock.held}), 0)::int`,
       })

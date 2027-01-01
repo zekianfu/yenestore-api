@@ -17,6 +17,7 @@ import { ApiError } from "../lib/errors";
 import { isUniqueViolation } from "../lib/db-errors";
 import { randomId } from "../lib/ids";
 import { both, dayBoth } from "../lib/say";
+import { latinFromAmharic } from "../lib/latin";
 import { isValidShopCode, shortShopLink } from "../lib/start-param";
 import { missing, REAPPLY_DAYS, signupRules } from "./apply";
 import { queueMessage } from "./queue";
@@ -254,30 +255,53 @@ export async function requestPaper(id: number, kind: PaperKind) {
 
 // ── The shop code (plan section 3.1) ─────────────────────────
 
-/** Ways to write the name as a code, shortest first: Bole Mobile → bole, bole-mobile, bole-mobile-2… */
-export function codeCandidates(name: string, applicationId: number): string[] {
-  const words = name
+/**
+ * Ways to write the name as a code, best first: "Zeki Car" → zeki-car, zeki-car-2, zeki-car-3…
+ * The whole name, so buyers recognise the shop in its link. Words are joined with "-": "_" splits
+ * the parts of a Telegram link, and search engines read "-" as a space.
+ */
+export function codeCandidates(name: string, applicationId?: number): string[] {
+  const words = latinFromAmharic(name)
     .toLowerCase()
     .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
+    // Kidus' → kidus, Kidus's → kiduss: an apostrophe doesn't split a word.
+    .replace(/[\u0300-\u036f'’`]/g, "")
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
-  const fit = (s: string) => {
-    let c = /^[a-z]/.test(s) ? s : `shop-${s}`;
-    c = c.slice(0, 30).replace(/-+$/, "");
-    return c;
+  const fit = (s: string, max = 30) => {
+    const c = /^[a-z]/.test(s) ? s : `shop-${s}`;
+    if (c.length <= max) return c.replace(/-+$/, "");
+    // Too long: whole words only, unless the first word alone is too long.
+    const cut = c.slice(0, max + 1);
+    const at = cut.lastIndexOf("-");
+    return (at >= 3 ? cut.slice(0, at) : c.slice(0, max)).replace(/-+$/, "");
   };
   const out: string[] = [];
-  for (let n = 1; n <= words.length; n++) out.push(fit(words.slice(0, n).join("-")));
   if (words.length) {
-    const base = fit(words.join("-")).slice(0, 26).replace(/-+$/, "");
-    for (let n = 2; n <= 30; n++) out.push(`${base}-${n}`);
+    const whole = words.join("-");
+    out.push(fit(whole));
+    // A name Yene Store keeps for itself ("Help", "Orders") still gets a readable link.
+    if (words.at(-1) !== "shop") out.push(fit(`${whole}-shop`));
+    for (let n = 2; n <= 30; n++) out.push(`${fit(whole, 27)}-${n}`);
   }
-  out.push(`shop-${applicationId}`);
+  if (applicationId !== undefined) out.push(`shop-${applicationId}`);
   return [...new Set(out)].filter(isValidShopCode);
 }
 
-/** The shortest free code. Every code ever used stays taken, also ones changed during setup. */
+/** The link a name would get now, shown while typing it at sign-up. Null: nothing to make one from. */
+export async function previewLink(name: string): Promise<{ code: string | null; link: string | null }> {
+  const candidates = codeCandidates(name.slice(0, 40));
+  if (candidates.length === 0) return { code: null, link: null };
+  const taken = await db
+    .select({ code: shopCodes.code })
+    .from(shopCodes)
+    .where(inArray(shopCodes.code, candidates));
+  const used = new Set(taken.map((t) => t.code));
+  const code = candidates.find((c) => !used.has(c)) ?? null;
+  return { code, link: code && shortShopLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, code) };
+}
+
+/** The best free code. Every code ever used stays taken, also ones changed during setup. */
 async function suggestCode(name: string, applicationId: number, conn: Conn = db): Promise<string> {
   const candidates = codeCandidates(name, applicationId);
   const taken = await conn

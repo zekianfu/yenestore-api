@@ -5,6 +5,8 @@ import {
   applications,
   auditLog,
   branches,
+  creditPeople,
+  entryRepeats,
   orders,
   payments,
   platformSettings,
@@ -271,6 +273,15 @@ export async function deleteShop(id: number, actorId: number, confirmName: strin
       await tx.delete(shopFollows).where(inShop(shopFollows.shopId, shopId));
       await tx.delete(shopFollowState).where(inShop(shopFollowState.shopId, shopId));
       await tx.delete(shopPosts).where(inShop(shopPosts.shopId, shopId));
+      // Its own books stay, without the names and phones of the people in its credit book.
+      await tx
+        .update(creditPeople)
+        .set({ name: "Deleted", phone: null })
+        .where(inShop(creditPeople.shopId, shopId));
+      await tx
+        .update(entryRepeats)
+        .set({ stoppedAt: sql`now()` })
+        .where(inShop(entryRepeats.shopId, shopId, isNull(entryRepeats.stoppedAt)));
       await tx.update(branches).set({ address: null }).where(inShop(branches.shopId, shopId));
       await tx.delete(shopCodes).where(eq(shopCodes.shopId, shop.id));
       // Buyers still open their past orders through it (routes find shops by their codes).
