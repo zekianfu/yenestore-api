@@ -13,7 +13,7 @@
  * Posts go through the outbox like every bot message, as the methods channelPost, channelEdit and
  * channelLeave: the words are made at sending, so a price or an item that changed is right.
  */
-import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { GrammyError, InputFile, type Api } from "grammy";
 import type { ChatMember } from "grammy/types";
 import { db, type Conn, type Tx } from "../db";
@@ -1099,7 +1099,8 @@ export async function deliverChannel(
     const ok =
       (await isOn("channels")) &&
       (await planAllowsChannels(shopId)) &&
-      (shop.status === "open" || (shop.status === "paused" && !post.auto));
+      (shop.status === "open" || (shop.status === "paused" && !post.auto)) &&
+      (!post.auto || autoIsOn(channel, post.kind));
     if (!ok) {
       await setPost(post.id, { status: "skipped" });
       throw new ChannelStopped("posting is off for this shop");
@@ -1355,16 +1356,21 @@ async function freshDiscounts(tx: Tx, c: Channel, since: Date): Promise<Fresh[]>
     where v.shop_id = ${c.shopId} and v.active and p.status = 'active' and p.platform_hidden_at is null
       and p.deleted_at is null and v.was_price_santim > v.price_santim
       and v.discount_since > ${since.toISOString()}::timestamptz
-      and ${inStock} and ${notPosted(c, since)}
+      and ${inStock} and ${notPosted(c, sql`v.discount_since`)}
     group by p.id order by max(v.discount_since) desc limit 200`);
   return rows.map((r) => ({ id: r.id, at: new Date(r.at) }));
 }
 const inStock = sql`exists (select 1 from variants sv join variant_stock ss on ss.variant_id = sv.id
   where sv.shop_id = p.shop_id and sv.product_id = p.id and sv.active and ss.on_hand > 0)`;
-const notPosted = (c: Channel, since: Date) => sql`not exists (select 1 from channel_posts cp
-  where cp.channel_id = ${c.id} and cp.created_at > ${since.toISOString()}::timestamptz
+/** Not in a post made after `since`; for a discount, after the price went down. */
+const notPosted = (c: Channel, since: Date | SQL) => sql`not exists (select 1 from channel_posts cp
+  where cp.channel_id = ${c.id} and cp.created_at > ${since instanceof Date ? sql`${since.toISOString()}::timestamptz` : since}
     and cp.status not in ('skipped', 'failed')
     and cp.items @> jsonb_build_array(jsonb_build_object('productId', p.id)))`;
+
+/** Is this kind of automatic post still switched on? It may have waited a day for a lost right. */
+const autoIsOn = (c: Channel, kind: Post["kind"]) =>
+  kind === "items" ? c.newItems : kind === "discounts" ? c.discounts : kind === "reopen" ? c.reopen : true;
 
 /** Makes a post by itself: queued, or waiting for the owner's yes. */
 async function makeAuto(tx: Tx, c: Channel, kind: Post["kind"], items: ChannelPostItem[], shop: Shop) {

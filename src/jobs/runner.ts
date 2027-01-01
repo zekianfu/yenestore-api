@@ -181,6 +181,11 @@ export async function sendOutbox(api: Api | null, limit = 20): Promise<number> {
     if (wait > 0) await sleep(wait);
     try {
       if (row.method.startsWith("channel")) {
+        // It can take three slow requests (picture, words, pin): never started late in a batch.
+        if (Date.now() - claimedAt > REPORT_START_WITHIN_MS) {
+          await release(rows.slice(i).map((r) => r.id));
+          break;
+        }
         await db
           .update(outbox)
           .set({ lockedUntil: sql`now() + make_interval(secs => ${CHANNEL_LEASE_SECONDS})` })

@@ -414,6 +414,45 @@ describe("posting by itself", () => {
     expect(p!.items[0]).toMatchObject({ low: 80_000, was: 100_000 });
   });
 
+  it("posts a discount made after the item was posted as new, but not one already in that post", async () => {
+    const { id } = await connected();
+    await set(id, { newItems: true });
+    await since(id, at(9));
+    await publish(0, at(9));
+    await publish(0, new Date(at(9).getTime() + MIN));
+    await sweep(at(11));
+    const [first] = await posts();
+    expect(first!.kind).toBe("items");
+    await db
+      .update(channelPosts)
+      .set({ createdAt: at(11) })
+      .where(eq(channelPosts.id, first!.id));
+    await set(id, { discounts: true });
+    await since(id, at(9));
+    const cheaper = (d: Date) =>
+      db
+        .update(variants)
+        .set({ priceSantim: 80_000, wasPriceSantim: 100_000, discountSince: d })
+        .where(eq(variants.id, s.variants[0]!));
+    await cheaper(at(10));
+    await sweep(at(12));
+    expect((await posts()).filter((p) => p.kind === "discounts")).toHaveLength(0);
+    await cheaper(at(13));
+    await sweep(at(15));
+    expect((await posts()).filter((p) => p.kind === "discounts")).toHaveLength(1);
+  });
+
+  it("doesn't send a waiting automatic post whose kind was switched off", async () => {
+    const { id } = await connected();
+    await set(id, { newItems: true });
+    await since(id, at(9));
+    await publish(0, at(10));
+    await sweep(at(11));
+    await set(id, { newItems: false });
+    await sendAll();
+    expect((await posts())[0]!.status).toBe("skipped");
+  });
+
   it("says the shop is open again", async () => {
     const { id } = await connected();
     await set(id, { reopen: true });
