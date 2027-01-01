@@ -255,6 +255,17 @@ describe("discount codes", () => {
     expect(texts).not.toContain("2,000 ETB");
   });
 
+  it("more buyers at once than database connections still all get an answer", async () => {
+    await code();
+    const buyers = await Promise.all(Array.from({ length: 15 }, () => makeUser()));
+    const got = await Promise.all(
+      buyers.map((b) => order(b, { discountCode: "GENNA10", discountSantim: 10_000 }, 1)),
+    );
+    // Unconfirmed orders may hold half of the ten in stock. Nobody waits for a connection that never comes.
+    expect(got.filter((r) => r.status === 201)).toHaveLength(5);
+    expect(got.filter((r) => r.status === 409)).toHaveLength(10);
+  }, 12_000);
+
   it("is refused when it changed, ended, is off, unknown or for bigger orders", async () => {
     await code({ minSantim: 150_000 });
     const use = (over: Record<string, unknown> = {}, qty = 2) =>

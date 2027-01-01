@@ -257,6 +257,11 @@ describe("products like a spreadsheet", () => {
     expect((await variant(a)).discountSince).not.toBeNull();
     await sheet(owner, [{ variantId: a, priceSantim: 100_000 }]);
     expect(await variant(a)).toMatchObject({ wasPriceSantim: null, discountSince: null });
+    // Undo brings the crossed-out price back.
+    expect(
+      (await sheet(owner, [{ variantId: a, priceSantim: 70_000, wasPriceSantim: 100_000 }])).status,
+    ).toBe(200);
+    expect(await variant(a)).toMatchObject({ priceSantim: 70_000, wasPriceSantim: 100_000 });
   });
 
   it("makes a phone's open editor reload", async () => {

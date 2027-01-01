@@ -20,7 +20,7 @@ const PER_PAGE = 50;
 
 /** Each purchase with who made it: `k` is the phone, or the credit-book person when they gave none. */
 const buys = (shopId: ShopId) => sql`
-  select o.phone as k, 'b' || o.buyer_id as ref, o.buyer_name as name, o.phone as phone,
+  select o.phone as k, 'o' || o.number as ref, o.buyer_name as name, o.phone as phone,
          o.delivered_at as at, o.total_santim as santim, 'order' as what, o.number as no
     from ${orders} o
     where o.shop_id = ${shopId} and o.status = 'delivered' and o.phone <> ''

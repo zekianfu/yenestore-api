@@ -72,6 +72,8 @@ const AM: Record<string, string> = {
   "Sale not found.": "ሽያጩ አልተገኘም።",
   "This sale was already taken back.": "ይህ ሽያጭ አስቀድሞ ተሰርዟል።",
   "Only the owner or a manager can take this sale back.": "ይህን ሽያጭ መሰረዝ የሚችለው ባለቤቱ ወይም ሥራ አስኪያጅ ብቻ ነው።",
+  "This sale was already saved as it was before. To change it, take it back in Money and sell again.":
+    "ይህ ሽያጭ ቀድሞ እንደነበረው ተመዝግቧል። ለመቀየር በገንዘብ ውስጥ ይመልሱትና እንደገና ይሽጡ።",
   "Something was sold or paid just now. Check the new amount.": "አሁን የተሸጠ ወይም የተከፈለ ነገር አለ። አዲሱን መጠን ያረጋግጡ።",
   "Pick a day.": "ቀን ይምረጡ።",
   "Pick today or an earlier day.": "ዛሬን ወይም ያለፈ ቀን ይምረጡ።",

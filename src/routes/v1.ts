@@ -1042,7 +1042,19 @@ const moneyId = (c: Context, name: string) => {
   if (!n.success) throw new ApiError(404, "not_found", "Not found.");
   return n.data;
 };
-const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const day = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  // A real day: "2027-02-31" has the right shape only.
+  .refine((d) => {
+    const at = new Date(`${d}T00:00:00Z`);
+    return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(d);
+  });
+/** The phone's own key for a form, so saving it twice writes it once. */
+const formKey = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{16,40}$/)
+  .optional();
 const paidWithBody = z.enum(["cash", "telebirr", "bank"]);
 const personBody = z.union([
   z.object({ id: positiveInt }),
@@ -1139,8 +1151,8 @@ v1.get("/manage/:code/money/file", async (c) => {
 });
 
 v1.get("/manage/:code/entries", async (c) => {
-  const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
-  return c.json(await entryList(shopId, periodAsked(c)));
+  const { shopId, role } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  return c.json(await entryList(shopId, role, periodAsked(c)));
 });
 
 v1.post("/manage/:code/entries", async (c) => {
@@ -1157,6 +1169,7 @@ v1.post("/manage/:code/entries", async (c) => {
       note: z.string().max(200).nullable().optional(),
       receiptKey: z.string().max(200).nullable().optional(),
       everyMonth: z.boolean().optional(),
+      clientKey: formKey,
     }),
   );
   await writeLimit(user.id);
@@ -1211,6 +1224,7 @@ v1.post("/manage/:code/credit", async (c) => {
       amountSantim: santim,
       dueDay: day.nullable().optional(),
       note: z.string().max(200).nullable().optional(),
+      clientKey: formKey,
     }),
   );
   await writeLimit(user.id);
@@ -1225,7 +1239,7 @@ v1.get("/manage/:code/credit/:id", async (c) => {
 v1.post("/manage/:code/credit/:id/paid", async (c) => {
   const user = c.get("user");
   const { shopId } = await requireMember(user.id, codeParam(c));
-  const input = await body(c, z.object({ amountSantim: santim, paidWith: paidWithBody }));
+  const input = await body(c, z.object({ amountSantim: santim, paidWith: paidWithBody, clientKey: formKey }));
   await writeLimit(user.id);
   const id = moneyId(c, "id");
   await receivePayment(shopId, user.id, id, input);
@@ -1346,6 +1360,7 @@ v1.post("/manage/:code/stock/arrived", async (c) => {
       qty: z.number().int().min(1).max(100_000),
       unitCostSantim: costSantim.nullable().optional(),
       paidWith: paidWithBody.nullable().optional(),
+      clientKey: formKey,
     }),
   );
   if (input.unitCostSantim != null && !(await seesProfit(shopId, role)))
@@ -1369,10 +1384,12 @@ v1.put("/manage/:code/sheet", async (c) => {
               variantId: positiveInt,
               priceSantim: santim.optional(),
               costSantim: costSantim.nullable().optional(),
+              wasPriceSantim: santim.optional(),
               onHand: z.number().int().min(0).max(1_000_000).optional(),
               onHandSeen: z.number().int().min(0).max(1_000_000).optional(),
             })
-            .refine((x) => (x.onHand === undefined) === (x.onHandSeen === undefined)),
+            .refine((x) => (x.onHand === undefined) === (x.onHandSeen === undefined))
+            .refine((x) => x.wasPriceSantim === undefined || x.wasPriceSantim > (x.priceSantim ?? Infinity)),
         )
         .min(1)
         .max(MAX_CHANGES),
@@ -1593,7 +1610,7 @@ v1.get("/manage/:code/customers", async (c) => {
 v1.get("/manage/:code/customers/:ref", async (c) => {
   const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
   const ref = c.req.param("ref");
-  if (!/^[bc][0-9]{1,16}$/.test(ref)) throw new ApiError(404, "not_found", "Not found.");
+  if (!/^[oc][0-9]{1,9}$/.test(ref)) throw new ApiError(404, "not_found", "Not found.");
   return c.json(await customer(shopId, ref));
 });
 

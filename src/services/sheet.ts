@@ -21,6 +21,8 @@ export interface SheetChange {
   variantId: number;
   priceSantim?: number;
   costSantim?: number | null;
+  /** Undo only: the crossed-out price a mistaken price took away. */
+  wasPriceSantim?: number;
   onHand?: number;
   /** The stock number the sheet showed: an order that came in meanwhile isn't overwritten. */
   onHandSeen?: number;
@@ -62,13 +64,13 @@ export async function saveSheet(shop: Shop, shopId: ShopId, actorId: number, cha
         ),
       )
       .orderBy(asc(products.id))
-      .for("update");
+      .for("no key update");
     const rows = await tx
       .select({ id: variants.id, productId: variants.productId, active: variants.active })
       .from(variants)
       .where(inShop(variants.shopId, shopId, inArray(variants.id, ids)))
       .orderBy(asc(variants.id))
-      .for("update");
+      .for("no key update");
     const live = new Set(own.map((p) => p.id));
     if (rows.length !== ids.length || rows.some((r) => !r.active || !live.has(r.productId)))
       throw new ApiError(404, "not_found", "One of these items is gone. Reload the page.");
@@ -86,7 +88,9 @@ export async function saveSheet(shop: Shop, shopId: ShopId, actorId: number, cha
                 priceSantim: price,
                 // A price at or over the crossed-out one is no discount any more; a lower price on
                 // a discount is news to people who follow the shop, as in the phone's editor.
-                wasPriceSantim: sql`case when ${variants.wasPriceSantim} > ${price} then ${variants.wasPriceSantim} end`,
+                wasPriceSantim:
+                  c.wasPriceSantim ??
+                  sql`case when ${variants.wasPriceSantim} > ${price} then ${variants.wasPriceSantim} end`,
                 discountSince: sql`case when ${variants.wasPriceSantim} is null or ${variants.wasPriceSantim} <= ${price} then null
                   when ${variants.priceSantim} > ${price} then now() else ${variants.discountSince} end`,
               }),
@@ -119,7 +123,7 @@ export async function showItem(shopId: ShopId, actorId: number, publicId: string
       .select({ id: products.id, status: products.status, hiddenBy: products.platformHiddenAt })
       .from(products)
       .where(inShop(products.shopId, shopId, eq(products.publicId, publicId), isNull(products.deletedAt)))
-      .for("update");
+      .for("no key update");
     if (!p) throw new ApiError(404, "not_found", "Product not found.");
     if ((p.status === "active") === show) return;
     if (show && p.hiddenBy)

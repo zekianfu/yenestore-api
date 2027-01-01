@@ -45,6 +45,13 @@ export async function removeOldRows(): Promise<{ outbox: number; jobs: number }>
     jobsGone += r.count;
     if (r.count < BATCH) break;
   }
+  // Keys of saved forms: a second press comes within minutes, not days.
+  for (let i = 0; i < MAX_BATCHES; i++) {
+    const r = await db.execute(sql`
+      delete from saved_keys where (shop_id, key) in (
+        select shop_id, key from saved_keys where created_at < now() - interval '2 days' limit ${BATCH})`);
+    if (r.count < BATCH) break;
+  }
   // For you (foryou.png): what people opened and searched, and their "Not interested", last 90 days.
   // By time first (its own index), then anything left from a "Clear my history" or a deleted
   // account in the last two days (by person), so neither needs a whole-table read.

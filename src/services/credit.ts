@@ -11,6 +11,7 @@ import { both, dayBoth, etbBoth } from "../lib/say";
 import { normalizeEtPhone } from "../lib/text";
 import { addisToday } from "./admin-reports";
 import { queueMessage } from "./queue";
+import { keepSaved, savedBefore } from "./saved-once";
 import type { Shop } from "./shops";
 
 const MAX_PEOPLE = 2000;
@@ -99,9 +100,9 @@ export async function creditTotals(shopId: ShopId, conn: Conn = db) {
  * Who can be reminded by the bot: only someone who bought from this very shop with that (confirmed)
  * phone. Otherwise a shop could make the bot write to any number it types in.
  */
-async function reachable(shopId: ShopId, phones: string[]): Promise<Map<string, number>> {
+async function reachable(shopId: ShopId, phones: string[], conn: Conn = db): Promise<Map<string, number>> {
   if (phones.length === 0) return new Map();
-  const rows = await db
+  const rows = await conn
     .select({ id: users.id, phone: users.phone })
     .from(users)
     .where(
@@ -242,9 +243,17 @@ async function owed(tx: Tx, shopId: ShopId, personId: number): Promise<number> {
 export async function giveCredit(
   shopId: ShopId,
   actorId: number,
-  input: { person: PersonRef; amountSantim: number; dueDay?: string | null; note?: string | null },
+  input: {
+    person: PersonRef;
+    amountSantim: number;
+    dueDay?: string | null;
+    note?: string | null;
+    clientKey?: string;
+  },
 ) {
   return db.transaction(async (tx) => {
+    const before = await savedBefore(tx, shopId, input.clientKey);
+    if (before) return { id: before.id! };
     const personId = await personFor(tx, shopId, actorId, input.person);
     await tx.insert(creditMoves).values({
       shopId,
@@ -263,6 +272,7 @@ export async function giveCredit(
       target: `person:${personId}`,
       data: { amountSantim: input.amountSantim },
     });
+    await keepSaved(tx, shopId, input.clientKey, personId);
     return { id: personId };
   });
 }
@@ -271,9 +281,10 @@ export async function receivePayment(
   shopId: ShopId,
   actorId: number,
   personId: number,
-  input: { amountSantim: number; paidWith: "cash" | "telebirr" | "bank" },
+  input: { amountSantim: number; paidWith: "cash" | "telebirr" | "bank"; clientKey?: string },
 ) {
   await db.transaction(async (tx) => {
+    if (await savedBefore(tx, shopId, input.clientKey)) return;
     await personFor(tx, shopId, actorId, { id: personId });
     if (input.amountSantim > (await owed(tx, shopId, personId)))
       throw bad("amountSantim", "This is more than they owe.");
@@ -353,7 +364,7 @@ export async function remind(shop: Shop, shopId: ShopId, actorId: number, person
         "conflict",
         "They were reminded in the last 3 days. Wait a little, or call them.",
       );
-    const userId = p.phone ? (await reachable(shopId, [p.phone])).get(p.phone) : undefined;
+    const userId = p.phone ? (await reachable(shopId, [p.phone], tx)).get(p.phone) : undefined;
     if (userId === undefined)
       throw new ApiError(409, "conflict", "The bot can't write to this person. Please call them.");
     const amount = etbBoth(p.owesSantim);

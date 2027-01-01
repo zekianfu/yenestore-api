@@ -52,14 +52,27 @@ export async function sell(shop: Shop, shopId: ShopId, actorId: number, input: S
   const wanted = new Map<number, number>();
   for (const i of input.items) wanted.set(i.variantId, (wanted.get(i.variantId) ?? 0) + i.qty);
   const counted = (await kindOf(shop.type)).mode !== "ask";
-  const already = async () => {
-    const [s] = await db
-      .select({ id: shopSales.id })
+  /** This sale, when it was saved before. Changed since then, it is not the same sale any more. */
+  const already = async (conn: Tx | typeof db) => {
+    const [s] = await conn
+      .select()
       .from(shopSales)
       .where(inShop(shopSales.shopId, shopId, eq(shopSales.clientKey, input.clientKey)));
-    return s ?? null;
+    if (!s) return null;
+    if (
+      s.totalSantim !== input.totalSantim ||
+      s.cashSantim !== input.cashSantim ||
+      s.telebirrSantim !== input.telebirrSantim ||
+      s.creditSantim !== input.creditSantim
+    )
+      throw new ApiError(
+        409,
+        "conflict",
+        "This sale was already saved as it was before. To change it, take it back in Money and sell again.",
+      );
+    return { id: s.id };
   };
-  const done = await already();
+  const done = await already(db);
   if (done) return done;
 
   return db.transaction(async (tx) => {
@@ -67,10 +80,7 @@ export async function sell(shop: Shop, shopId: ShopId, actorId: number, input: S
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtext(${`yenestore:sale:${shopId}:${input.clientKey}`}))`,
     );
-    const [again] = await tx
-      .select({ id: shopSales.id })
-      .from(shopSales)
-      .where(inShop(shopSales.shopId, shopId, eq(shopSales.clientKey, input.clientKey)));
+    const again = await already(tx);
     if (again) return again;
 
     const branchId = await defaultBranchId(shopId, tx);
@@ -240,10 +250,7 @@ export async function voidSale(shop: Shop, shopId: ShopId, actorId: number, role
       .select()
       .from(creditMoves)
       .where(inShop(creditMoves.shopId, shopId, eq(creditMoves.saleId, id), isNull(creditMoves.voidedAt)));
-    if (m) {
-      await personFor(tx, shopId, actorId, { id: m.personId });
-      await voidGiven(tx, shopId, actorId, m);
-    }
+    // Stock first, then the person: the same order a sale takes them in.
     if (counted) {
       const lines = await tx
         .select({ variantId: shopSaleItems.variantId, qty: shopSaleItems.qty })
@@ -262,6 +269,10 @@ export async function voidSale(shop: Shop, shopId: ShopId, actorId: number, role
               eq(variantStock.branchId, s.branchId),
             ),
           );
+    }
+    if (m) {
+      await personFor(tx, shopId, actorId, { id: m.personId });
+      await voidGiven(tx, shopId, actorId, m);
     }
     await tx
       .update(shopSales)
@@ -314,7 +325,8 @@ async function drawer(tx: Tx | typeof db, shopId: ShopId, today: string) {
         -- Written in late, for a day that was already counted: that cash was gone at that count.
         and day >= ${last ? sql`'-infinity'::date` : sql`${today}::date`}
         and not exists (select 1 from ${dayClosings} c
-          where c.shop_id = e.shop_id and c.day > e.day and c.closed_at <= e.created_at)`),
+          where c.shop_id = e.shop_id and c.closed_at <= e.created_at and (c.day > e.day
+            or (c.day = e.day and (e.created_at at time zone 'Africa/Addis_Ababa')::date > e.day)))`),
   ]);
   return {
     since,

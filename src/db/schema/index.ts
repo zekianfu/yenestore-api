@@ -1583,9 +1583,11 @@ export const moneyEntries = pgTable(
     /** A photo of the paper receipt, in the private bucket (b/<shop>/…). */
     receiptKey: varchar({ length: 120 }),
     repeatId: integer(),
-    /** For goods bought: what arrived. */
+    /** For goods bought: what arrived, and the item's cost before and after it was counted in. */
     variantId: integer(),
     qty: integer(),
+    costBefore: bigint({ mode: "number" }),
+    costAfter: bigint({ mode: "number" }),
     createdBy: bigint({ mode: "number" }).notNull(),
     createdAt: createdAt(),
     voidedAt: ts(),
@@ -1633,6 +1635,20 @@ export const creditPeople = pgTable(
     unique("credit_people_shop_id_key").on(t.shopId, t.id),
     uniqueIndex("credit_people_phone_key").on(t.shopId, t.phone),
   ],
+);
+
+/** A form that was saved, by the phone's own key, so saving it again writes nothing. */
+export const savedKeys = pgTable(
+  "saved_keys",
+  {
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    key: varchar({ length: 40 }).notNull(),
+    madeId: integer(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.shopId, t.key] }), index("saved_keys_created_idx").on(t.createdAt)],
 );
 
 /** A sale in the shop itself, not through Yene Store. */

@@ -225,20 +225,31 @@ describe("profit", () => {
       costs: [{ variantId: s.variants[0], costSantim: 60_000 }],
     });
     await call(owner, "POST", m("/sales"), sale());
+    await call(owner, "POST", m("/stock/arrived"), {
+      variantId: s.variants[1],
+      qty: 2,
+      unitCostSantim: 90_000,
+      paidWith: "cash",
+    });
     const id = s.productPublicIds[0];
     const hidden = async (who: User) => {
       const all = JSON.stringify([
         (await call(who, "GET", m("/home"))).body,
         (await call(who, "GET", m("/money"))).body,
         (await call(who, "GET", m("/stock"))).body,
+        (await call(who, "GET", m("/entries"))).body,
         (await call(who, "GET", m(`/products/${id}`))).body,
       ]);
-      return !/costSantim|profitSantim|paidSantim/.test(all);
+      return !/costSantim|profitSantim|paidSantim|stockBought|"stock"/.test(all);
     };
     expect(await hidden(manager)).toBe(true);
     expect(await hidden(staff)).toBe(true);
     expect(await hidden(owner)).toBe(false);
     expect((await call(staff, "GET", m("/money"))).status).toBe(403);
+    // Salaries and rent are not for a seller either.
+    expect(Object.keys((await call(staff, "GET", m("/home"))).body.now).sort()).toEqual(
+      ["orders", "ordersSantim", "salesSantim", "shopSales", "shopSalesSantim"].sort(),
+    );
     expect((await call(staff, "POST", m("/entries"), {})).status).toBe(403);
     expect(
       (await call(manager, "PUT", m("/stock/costs"), { costs: [{ variantId: 1, costSantim: 1 }] })).status,
@@ -295,7 +306,61 @@ describe("stock arriving", () => {
     expect(e).toMatchObject({ kind: "stock", amountSantim: 1_200_000, qty: 10, paidWith: "telebirr" });
     expect((await call(owner, "DELETE", m(`/entries/${e!.id}`))).status).toBe(200);
     expect((await stockOf(s.variants[0]!)).onHand).toBe(10);
+    const [back] = await db.select().from(variants).where(eq(variants.id, s.variants[0]!));
+    expect(back!.costSantim).toBe(100_000);
     expect((await call(owner, "DELETE", m(`/entries/${e!.id}`))).status).toBe(404);
+  });
+});
+
+describe("saving again after a lost answer", () => {
+  it("writes goods, an expense, a debt and a payment once", async () => {
+    const twice = async (path: string, body: object) => {
+      const same = { ...body, clientKey: `form-key-${++key}-00000000` };
+      const both = await Promise.all([
+        call(owner, "POST", m(path), same),
+        call(owner, "POST", m(path), same),
+      ]);
+      expect(both[0].status, JSON.stringify(both[0].body)).toBeLessThan(300);
+      expect(both[1].status).toBe(both[0].status);
+      return both.map((r) => r.body);
+    };
+    await twice("/stock/arrived", {
+      variantId: s.variants[0],
+      qty: 10,
+      unitCostSantim: 1000,
+      paidWith: "cash",
+    });
+    expect((await stockOf(s.variants[0]!)).onHand).toBe(20);
+    const [a, b] = await twice("/entries", {
+      kind: "expense",
+      category: "rent",
+      day: addisToday(),
+      amountSantim: 5_000,
+      paidWith: "cash",
+      everyMonth: true,
+    });
+    expect(a.id).toBe(b.id);
+    expect(await db.select().from(moneyEntries)).toHaveLength(2);
+    expect((await call(owner, "GET", m("/repeats"))).body.repeats).toHaveLength(1);
+    const [p] = await twice("/credit", { person: { name: "Hana" }, amountSantim: 50_000 });
+    await twice(`/credit/${p.id}/paid`, { amountSantim: 20_000, paidWith: "cash" });
+    expect((await call(owner, "GET", m("/credit"))).body.owedSantim).toBe(30_000);
+  });
+
+  it("a sale changed after it was saved is refused, not reported as saved", async () => {
+    const body = sale();
+    expect((await call(staff, "POST", m("/sales"), body)).status).toBe(201);
+    const changed = { ...body, cashSantim: 0, telebirrSantim: 200_000 };
+    expect((await call(staff, "POST", m("/sales"), changed)).status).toBe(409);
+  });
+
+  it("refuses a day that doesn't exist", async () => {
+    const r = await call(owner, "POST", m("/credit"), {
+      person: { name: "Hana" },
+      amountSantim: 50_000,
+      dueDay: "2027-02-31",
+    });
+    expect(r.status).toBe(422);
   });
 });
 
@@ -417,6 +482,9 @@ describe("closing the day", () => {
     await spend(ago(3), 7_000);
     expect(await paidOut()).toBe(0);
     await spend(ago(1), 9_000);
+    expect(await paidOut()).toBe(9_000);
+    // On the counted day itself, written in days later: gone at that count too.
+    await spend(ago(2), 4_000);
     expect(await paidOut()).toBe(9_000);
   });
 

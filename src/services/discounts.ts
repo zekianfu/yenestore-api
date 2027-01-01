@@ -63,7 +63,8 @@ export async function useDiscount(
       ),
     );
   const [c] = await (lock ? query.for("update") : query);
-  if (!c || !(await planAllowsTools(shopId))) throw gone();
+  // On the order's own connection: asking for a second one while holding this could use up the pool.
+  if (!c || !(await planAllowsTools(shopId, conn))) throw gone();
   if (c.endsAt && c.endsAt.getTime() <= Date.now())
     throw new ApiError(422, "validation_failed", "This discount code has ended.", { discountCode: "Ended" });
   if (subtotalSantim < c.minSantim)

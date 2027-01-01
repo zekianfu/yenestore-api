@@ -33,6 +33,7 @@ import { ApiError } from "../lib/errors";
 import { addisToday, parseRange, type ReportRange } from "./admin-reports";
 import { creditTotals } from "./credit";
 import { runningLow } from "./manage-catalogue";
+import { keepSaved, savedBefore } from "./saved-once";
 import type { Role, Shop } from "./shops";
 import { paperExists, receiptBelongsTo } from "./storage";
 
@@ -212,11 +213,17 @@ export async function salesByDay(shopId: ShopId, r: ReportRange, conn: Conn = db
   return rows.map((x) => ({ day: String(x.day), santim: n(x.santim) }));
 }
 
-/** Leaves out what this person may not see. */
+/** Leaves out what this person may not see. What bought goods cost is a cost too. */
 function shown(t: Totals, profit: boolean) {
   if (profit) return t;
-  const { costSantim: _c, profitSantim: _p, itemsNoCost: _i, ...rest } = t;
+  const { costSantim: _c, profitSantim: _p, itemsNoCost: _i, stockBoughtSantim: _s, ...rest } = t;
   return rest;
+}
+
+/** Home for a seller: sales only, no salaries or rent. */
+function salesOnly(t: Totals) {
+  const { ordersSantim, orders: count, shopSalesSantim, shopSales: inShopCount, salesSantim } = t;
+  return { ordersSantim, orders: count, shopSalesSantim, shopSales: inShopCount, salesSantim };
 }
 
 export async function moneyPage(
@@ -264,7 +271,7 @@ export async function homePage(shop: Shop, shopId: ShopId, role: Role) {
     today,
     seesProfit: profit,
     canEdit: role !== "staff",
-    now: shown(now, profit),
+    now: role === "staff" ? salesOnly(now) : shown(now, profit),
     days,
     newOrders: n(open!.new_count),
     riding: { count: n(open!.riding), santim: n(open!.riding_santim) },
@@ -312,6 +319,8 @@ export interface EntryInput {
   note?: string | null;
   receiptKey?: string | null;
   everyMonth?: boolean;
+  /** The phone's own key for this form, so saving it twice writes it once. */
+  clientKey?: string;
 }
 
 export async function addEntry(shopId: ShopId, actorId: number, raw: EntryInput) {
@@ -325,6 +334,8 @@ export async function addEntry(shopId: ShopId, actorId: number, raw: EntryInput)
     throw bad("receiptKey", "The photo didn't finish uploading. Add it again.");
   if (raw.everyMonth && raw.kind !== "expense") throw bad("everyMonth", "Only an expense can repeat.");
   return db.transaction(async (tx) => {
+    const before = await savedBefore(tx, shopId, raw.clientKey);
+    if (before) return { id: before.id! };
     let repeatId: number | null = null;
     if (raw.everyMonth) {
       const dayOfMonth = Number(day.slice(8));
@@ -368,6 +379,7 @@ export async function addEntry(shopId: ShopId, actorId: number, raw: EntryInput)
       target: `entry:${e!.id}`,
       data: { kind: raw.kind, amountSantim: raw.amountSantim },
     });
+    await keepSaved(tx, shopId, raw.clientKey, e!.id);
     return { id: e!.id };
   });
 }
@@ -401,6 +413,19 @@ export async function voidEntry(shopId: ShopId, actorId: number, id: number, sto
           "conflict",
           "Some of these were already sold, so this can't be taken back. Change the stock on the item instead.",
         );
+      // The cost goes back too, unless it was changed again since.
+      if (e.costAfter !== null)
+        await tx
+          .update(variants)
+          .set({ costSantim: e.costBefore })
+          .where(
+            inShop(
+              variants.shopId,
+              shopId,
+              eq(variants.id, e.variantId),
+              eq(variants.costSantim, e.costAfter),
+            ),
+          );
     }
     if (stopRepeat && e.repeatId !== null)
       await tx
@@ -480,9 +505,11 @@ export async function repeatSweep(now = new Date()): Promise<number> {
 export const MAX_LIST = 300;
 export async function entryList(
   shopId: ShopId,
+  role: Role,
   ask: { period: "today" | "week" | "month" | "dates"; from?: string; to?: string; only?: "in" | "out" },
 ) {
   const { range: r } = periodOf(ask.period, ask.from, ask.to);
+  const profit = await seesProfit(shopId, role);
   const inn = ask.only !== "out";
   const out = ask.only !== "in";
   const rows = await db.execute<Record<string, unknown>>(sql`
@@ -506,6 +533,8 @@ export async function entryList(
         from ${moneyEntries} e
         where e.shop_id = ${shopId} and e.day between ${r.from} and ${r.to} and e.voided_at is null
           and ((e.kind = 'sale' and ${inn}) or (e.kind <> 'sale' and ${out}))
+          -- What goods cost when they came in shows an item's cost.
+          and (${profit} or e.kind <> 'stock')
     ) x left join users u on u.id = x.by_id
     order by x.day desc, x.at desc limit ${MAX_LIST + 1}`);
   return {
@@ -570,7 +599,7 @@ export async function stockPage(shop: Shop, shopId: ShopId, role: Role) {
           where s.shop_id = ${shopId} and s.day >= ${since} and s.voided_at is null
       ) y group by variant_id
     )
-    select v.id, p.public_id, p.name, v.options, v.price_santim, v.cost_santim, p.status::text as status,
+    select v.id, p.public_id, p.name, v.options, v.price_santim, v.was_price_santim, v.cost_santim, p.status::text as status,
            p.platform_hidden_at is not null as staff_hidden,
            (p.created_at < ${startOf(since)}) as old,
            coalesce(st.on_hand, 0)::int as on_hand, coalesce(st.held, 0)::int as held, coalesce(sold.qty, 0) as sold,
@@ -590,6 +619,7 @@ export async function stockPage(shop: Shop, shopId: ShopId, role: Role) {
       options: x.options as string[],
       photoKey: (x.photo as string | null) ?? null,
       priceSantim: n(x.price_santim),
+      wasPriceSantim: x.was_price_santim === null ? null : n(x.was_price_santim),
       ...(profit ? { costSantim: x.cost_santim === null ? null : n(x.cost_santim) } : {}),
       shown: x.status === "active",
       hiddenByYeneStore: Boolean(x.staff_hidden),
@@ -624,7 +654,8 @@ async function ownVariant(conn: Conn, shopId: ShopId, variantId: number) {
     .select({ id: variants.id, cost: variants.costSantim, active: variants.active })
     .from(variants)
     .where(inShop(variants.shopId, shopId, eq(variants.id, variantId)))
-    .for("update");
+    // Not "update": an order being placed points at this row and must not wait for it.
+    .for("no key update");
   if (!v?.active) throw new ApiError(404, "not_found", "Item not found.");
   return v;
 }
@@ -659,9 +690,16 @@ export async function setCosts(
 export async function stockArrived(
   shopId: ShopId,
   actorId: number,
-  input: { variantId: number; qty: number; unitCostSantim?: number | null; paidWith?: PaidWith | null },
+  input: {
+    variantId: number;
+    qty: number;
+    unitCostSantim?: number | null;
+    paidWith?: PaidWith | null;
+    clientKey?: string;
+  },
 ) {
   return db.transaction(async (tx) => {
+    const saved = await savedBefore(tx, shopId, input.clientKey);
     const v = await ownVariant(tx, shopId, input.variantId);
     const [before] = await tx
       .select({ onHand: variantStock.onHand, branchId: variantStock.branchId })
@@ -671,6 +709,7 @@ export async function stockArrived(
       .limit(1)
       .for("update");
     if (!before) throw new ApiError(404, "not_found", "Item not found.");
+    if (saved) return { onHand: before.onHand };
     await tx
       .update(variantStock)
       .set({ onHand: sql`${variantStock.onHand} + ${input.qty}`, updatedAt: sql`now()` })
@@ -701,6 +740,8 @@ export async function stockArrived(
           paidWith: input.paidWith,
           variantId: v.id,
           qty: input.qty,
+          costBefore: v.cost,
+          costAfter: cost,
           note: await variantName(tx, shopId, v.id),
           createdBy: actorId,
         });
