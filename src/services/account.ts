@@ -23,6 +23,7 @@ import {
   auditLog,
   interestEvents,
   interestHides,
+  computerLogins,
   itemAlerts,
   jobs,
   orders,
@@ -218,6 +219,7 @@ export async function deleteAccount(userId: number): Promise<void> {
       .where(eq(shopMembers.userId, userId)) // Any shop they still own here is closed (checked above).
       .returning({ shopId: shopMembers.shopId });
 
+    await tx.delete(computerLogins).where(eq(computerLogins.userId, userId));
     await tx.delete(itemAlerts).where(eq(itemAlerts.userId, userId));
     await tx.delete(shopFollows).where(eq(shopFollows.userId, userId));
     await tx.delete(adSeen).where(eq(adSeen.userId, userId));

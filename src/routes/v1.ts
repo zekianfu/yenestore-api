@@ -204,10 +204,19 @@ import {
   stockPage,
   stopRepeat,
   voidEntry,
+  salesByDay,
 } from "../services/money";
-import { creditBook, creditPerson, giveCredit, receivePayment, remind, voidMove } from "../services/credit";
+import {
+  creditBook,
+  creditPerson,
+  creditTotals,
+  giveCredit,
+  receivePayment,
+  remind,
+  voidMove,
+} from "../services/credit";
 import { closeDay, dayPage, saleDetail, sell, voidSale } from "../services/shop-sales";
-import { queueShopReport } from "../services/shop-report";
+import { queueShopReport, shopReportFile } from "../services/shop-report";
 import {
   approveRequest,
   askForMore,
@@ -256,8 +265,25 @@ import {
 import { clearSiteCache } from "./short";
 import { retryJob, retryMessage, stuckCount, stuckWork } from "../services/admin-health";
 import { db } from "../db";
-import { CUSTOMER_FILTERS, customer, customerList } from "../services/customers";
+import { CUSTOMER_FILTERS, customer, customerCount, customerList } from "../services/customers";
 import { addDiscount, changeDiscount, hasDiscounts, listDiscounts, useDiscount } from "../services/discounts";
+import {
+  approveLogin,
+  checkLogin,
+  endComputers,
+  loginAsked,
+  myComputers,
+  startLogin,
+} from "../services/computer";
+import {
+  addItems,
+  itemsFile,
+  MAX_CHANGES,
+  MAX_NEW,
+  productCount,
+  saveSheet,
+  showItem,
+} from "../services/sheet";
 import { frontItems, pageEditor, publishPage, resetPage, savePage, shopFront } from "../services/shop-page";
 import {
   confirmPayment,
@@ -422,7 +448,65 @@ v1.get("/share/img/:kind/:file", async (c) => {
   });
 });
 
+// ── Signing in on a computer (services/computer.ts) ──────────
+
+const computerCode = (c: Context) => {
+  const code = c.req.param("code") ?? "";
+  if (!/^[0-9a-f]{32}$/.test(code))
+    throw new ApiError(404, "not_found", "This code is over. Make a new one on the computer.");
+  return code;
+};
+
+// Open without a session, like sign-in itself: each address gets a limit.
+v1.post("/computer", async (c) => {
+  const limited = rateLimit(`computer:${clientIp(c.req.raw.headers, env.TRUSTED_PROXY_HOPS)}`, {
+    limit: 30,
+    windowMs: 10 * 60_000,
+  });
+  if (!limited.ok) throw new ApiError(429, "rate_limited", "Too many requests. Please wait a moment.");
+  return c.json(await startLogin(c.req.header("user-agent")), 201);
+});
+
+v1.post("/computer/check", async (c) => {
+  const limited = rateLimit(`computer-check:${clientIp(c.req.raw.headers, env.TRUSTED_PROXY_HOPS)}`, {
+    limit: 300,
+    windowMs: 60_000,
+  });
+  if (!limited.ok) throw new ApiError(429, "rate_limited", "Too many requests. Please wait a moment.");
+  const { secret } = await body(c, z.object({ secret: z.string().min(20).max(80) }));
+  const r = await checkLogin(secret);
+  if (r.state !== "ready") return c.json({ state: r.state });
+  const user = await getUser(r.userId);
+  if (!user) return c.json({ state: "over" });
+  return c.json({ state: "ready", token: r.token, me: meView(user, await membershipsOf(user.id), null) });
+});
+
 v1.use("*", requireSession);
+
+v1.get("/computer/:code", async (c) => c.json(await loginAsked(computerCode(c))));
+v1.post("/computer/:code/approve", async (c) => {
+  const user = c.get("user");
+  const limited = await sharedRateLimit(`computer-approve:${user.id}`, { limit: 20, windowMs: 60 * 60_000 });
+  if (!limited.ok) throw new ApiError(429, "rate_limited", "Too many requests. Please wait a moment.");
+  const code = computerCode(c);
+  const { number } = await body(c, z.object({ number: z.number().int().min(10).max(99) }));
+  return c.json(await approveLogin(user, code, number));
+});
+v1.get("/computers", async (c) => c.json({ computers: await myComputers(c.get("user").id) }));
+// "this": the computer asking, signing itself out.
+v1.delete("/computers/this", async (c) => {
+  const { pc } = c.get("session");
+  if (pc !== undefined) await endComputers(c.get("user").id, pc);
+  return c.json({ ok: true });
+});
+v1.delete("/computers", async (c) => {
+  await endComputers(c.get("user").id);
+  return c.json({ ok: true });
+});
+v1.delete("/computers/:id", async (c) => {
+  await endComputers(c.get("user").id, positiveInt.parse(c.req.param("id")));
+  return c.json({ ok: true });
+});
 
 // ── Me ───────────────────────────────────────────────────────
 
@@ -1024,6 +1108,35 @@ v1.post("/manage/:code/money/excel", async (c) => {
   return c.json(await queueShopReport(shopId, user.id, range), 201);
 });
 
+v1.get("/manage/:code/money/days", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  const { range } = periodOf(periodAsked(c).period, c.req.query("from"), c.req.query("to"));
+  return c.json({ days: await salesByDay(shopId, range) });
+});
+
+/** An Excel file straight to a computer's downloads. */
+const excelFile = (c: Context, f: { fileName: string; data: Buffer }) =>
+  c.body(new Uint8Array(f.data), 200, {
+    "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "Content-Disposition": `attachment; filename="${f.fileName}"`,
+  });
+const fileLimit = async (userId: number) => {
+  const limited = await sharedRateLimit(`shop-excel:${userId}`, { limit: 6, windowMs: 10 * 60_000 });
+  if (!limited.ok)
+    throw new ApiError(429, "rate_limited", "A few files were sent already. Please wait a few minutes.");
+};
+
+v1.get("/manage/:code/money/file", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  await requireOn("excel");
+  const { range } = periodOf(periodAsked(c).period, c.req.query("from"), c.req.query("to"));
+  await fileLimit(user.id);
+  const f = await shopReportFile(shopId, user.id, range.from, range.to);
+  if (!f) throw new ApiError(403, "forbidden", "Not available.");
+  return excelFile(c, f);
+});
+
 v1.get("/manage/:code/entries", async (c) => {
   const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
   return c.json(await entryList(shopId, periodAsked(c)));
@@ -1238,6 +1351,97 @@ v1.post("/manage/:code/stock/arrived", async (c) => {
     throw new ApiError(403, "forbidden", "Only the owner can change what items cost.");
   await writeLimit(user.id);
   return c.json(await stockArrived(shopId, user.id, input));
+});
+
+// ── Products like a spreadsheet (the computer version) ───────
+
+v1.put("/manage/:code/sheet", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId, role } = await requireMember(user.id, codeParam(c), EDITORS);
+  const { changes } = await body(
+    c,
+    z.object({
+      changes: z
+        .array(
+          z
+            .object({
+              variantId: positiveInt,
+              priceSantim: santim.optional(),
+              costSantim: costSantim.nullable().optional(),
+              onHand: z.number().int().min(0).max(1_000_000).optional(),
+              onHandSeen: z.number().int().min(0).max(1_000_000).optional(),
+            })
+            .refine((x) => (x.onHand === undefined) === (x.onHandSeen === undefined)),
+        )
+        .min(1)
+        .max(MAX_CHANGES),
+    }),
+  );
+  if (changes.some((x) => x.costSantim !== undefined) && !(await seesProfit(shopId, role)))
+    throw new ApiError(403, "forbidden", "Only the owner can change what items cost.");
+  await requireOn("products");
+  await writeLimit(user.id);
+  await saveSheet(shop, shopId, user.id, changes);
+  return c.json({ ok: true });
+});
+
+v1.put("/manage/:code/sheet/shown", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const input = await body(
+    c,
+    z.object({ publicId: z.string().regex(/^[A-Za-z0-9]{6}$/), shown: z.boolean() }),
+  );
+  await requireOn("products");
+  await writeLimit(user.id);
+  await showItem(shopId, user.id, input.publicId, input.shown);
+  return c.json({ ok: true });
+});
+
+v1.post("/manage/:code/sheet/items", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId, role } = await requireMember(user.id, codeParam(c), EDITORS);
+  const { items } = await body(
+    c,
+    z.object({
+      items: z
+        .array(
+          z.object({
+            name: z.string().trim().min(2).max(120),
+            priceSantim: santim,
+            costSantim: costSantim.nullable().optional(),
+            onHand: z.number().int().min(0).max(1_000_000),
+            category: z.string().max(60).nullable().optional(),
+          }),
+        )
+        .min(1)
+        .max(MAX_NEW),
+    }),
+  );
+  if (items.some((i) => i.costSantim !== undefined) && !(await seesProfit(shopId, role)))
+    throw new ApiError(403, "forbidden", "Only the owner can change what items cost.");
+  await requireOn("products");
+  await writeLimit(user.id);
+  return c.json(await addItems(shop, shopId, user.id, items));
+});
+
+v1.get("/manage/:code/sheet/file", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId, role } = await requireMember(user.id, codeParam(c), EDITORS);
+  await fileLimit(user.id);
+  return excelFile(c, await itemsFile(shop, shopId, role));
+});
+
+/** The numbers beside the computer's side menu. */
+v1.get("/manage/:code/counts", async (c) => {
+  const { shop, shopId, role } = await requireMember(c.get("user").id, codeParam(c));
+  const [home, products, credit, people] = await Promise.all([
+    homePage(shop, shopId, role),
+    productCount(shopId),
+    creditTotals(shopId),
+    role === "staff" ? 0 : customerCount(shopId),
+  ]);
+  return c.json({ orders: home.newOrders, products, credit: credit.people, customers: people });
 });
 
 // ── Verified badge (decided 26 Dec): the owner's progress and applying ──

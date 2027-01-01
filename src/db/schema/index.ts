@@ -1791,3 +1791,25 @@ export const dayClosings = pgTable(
     ),
   ],
 );
+
+/**
+ * Signing in on a computer by scanning a code (services/computer.ts). Only hashes are kept: the
+ * code in the picture, and the browser's own secret that fetches the session once it is approved.
+ */
+export const computerLogins = pgTable(
+  "computer_logins",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    codeHash: varchar({ length: 64 }).notNull().unique(),
+    secretHash: varchar({ length: 64 }).notNull().unique(),
+    /** Shown on the computer; the person picks it on the phone among two others. */
+    number: smallint().notNull(),
+    /** "Chrome on Windows" */
+    device: varchar({ length: 60 }).notNull(),
+    userId: bigint({ mode: "number" }).references(() => users.id),
+    approvedAt: ts(),
+    endedAt: ts(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("computer_logins_user_idx").on(t.userId, t.approvedAt)],
+);

@@ -301,7 +301,7 @@ export async function createProduct(shop: Shop, shopId: ShopId, actorId: number,
  * A product deleted while shown still counts until the 1st of the next month (limitHeldUntil).
  * Counted one product at a time per shop.
  */
-async function checkProductLimit(tx: Tx, shopId: ShopId, exceptId?: number) {
+export async function checkProductLimit(tx: Tx, shopId: ShopId, exceptId?: number) {
   const limits = await planLimits(shopId, tx);
   if (limits?.maxProducts == null) return;
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`yenestore:products:${shopId}`}))`);
@@ -543,7 +543,7 @@ async function stillUnused(shopId: ShopId, keys: string[]): Promise<string[]> {
  * Sets stock on hand, only if it is still what the editor showed (an order confirmed meanwhile
  * changes it) and never below what unconfirmed orders hold.
  */
-async function setStock(tx: Tx, shopId: ShopId, branchId: number, v: VariantInput & { id?: number }) {
+export async function setStock(tx: Tx, shopId: ShopId, branchId: number, v: VariantInput & { id?: number }) {
   if (v.id === undefined) return;
   if (v.onHandSeen === undefined) throw invalid("variants", "This product changed. Reload it and try again.");
   if (v.onHand === v.onHandSeen) return;

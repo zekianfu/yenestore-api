@@ -486,10 +486,10 @@ export async function entryList(
   const inn = ask.only !== "out";
   const out = ask.only !== "in";
   const rows = await db.execute<Record<string, unknown>>(sql`
-    select * from (
+    select x.*, u.first_name as by_name from (
       select 'order' as what, o.number as id, (o.delivered_at at time zone 'Africa/Addis_Ababa')::date::text as day,
              o.delivered_at as at, o.total_santim as santim, null::text as category, o.buyer_name as note,
-             'cash' as paid_with, false as receipt, null::int as repeat_id, null::int as items
+             'cash' as paid_with, false as receipt, null::int as repeat_id, null::int as items, null::bigint as by_id
         from ${orders} o where ${inn} and ${delivered(shopId, r)}
       union all
       select 'shop_sale', s.id, s.day::text, s.created_at, s.total_santim, null,
@@ -497,16 +497,17 @@ export async function entryList(
              case when s.credit_santim = s.total_santim then 'credit'
                   when s.cash_santim = s.total_santim then 'cash'
                   when s.telebirr_santim = s.total_santim then 'telebirr' else 'split' end,
-             false, null, (select sum(i.qty)::int from ${shopSaleItems} i where i.sale_id = s.id)
+             false, null, (select sum(i.qty)::int from ${shopSaleItems} i where i.sale_id = s.id), s.sold_by
         from ${shopSales} s
         where ${inn} and s.shop_id = ${shopId} and s.day between ${r.from} and ${r.to} and s.voided_at is null
       union all
       select e.kind::text, e.id, e.day::text, e.created_at, e.amount_santim, e.category::text, e.note, e.paid_with::text,
-             e.receipt_key is not null, e.repeat_id, e.qty
+             e.receipt_key is not null, e.repeat_id, e.qty, e.created_by
         from ${moneyEntries} e
         where e.shop_id = ${shopId} and e.day between ${r.from} and ${r.to} and e.voided_at is null
           and ((e.kind = 'sale' and ${inn}) or (e.kind <> 'sale' and ${out}))
-    ) x order by x.day desc, x.at desc limit ${MAX_LIST + 1}`);
+    ) x left join users u on u.id = x.by_id
+    order by x.day desc, x.at desc limit ${MAX_LIST + 1}`);
   return {
     range: r,
     more: rows.length > MAX_LIST,
@@ -521,6 +522,8 @@ export async function entryList(
       hasReceipt: Boolean(x.receipt),
       everyMonth: x.repeat_id !== null,
       items: x.items === null ? null : n(x.items),
+      /** Who wrote it down; nobody for an order. */
+      by: (x.by_name as string | null) ?? null,
     })),
   };
 }
@@ -567,6 +570,7 @@ export async function stockPage(shop: Shop, shopId: ShopId, role: Role) {
       ) y group by variant_id
     )
     select v.id, p.public_id, p.name, v.options, v.price_santim, v.cost_santim, p.status::text as status,
+           p.platform_hidden_at is not null as staff_hidden,
            (p.created_at < ${startOf(since)}) as old,
            coalesce(st.on_hand, 0)::int as on_hand, coalesce(st.held, 0)::int as held, coalesce(sold.qty, 0) as sold,
            (select ph.url from product_photos ph where ph.product_id = p.id order by ph.sort limit 1) as photo
@@ -586,7 +590,10 @@ export async function stockPage(shop: Shop, shopId: ShopId, role: Role) {
       photoKey: (x.photo as string | null) ?? null,
       priceSantim: n(x.price_santim),
       ...(profit ? { costSantim: x.cost_santim === null ? null : n(x.cost_santim) } : {}),
+      shown: x.status === "active",
+      hiddenByYeneStore: Boolean(x.staff_hidden),
       onHand: n(x.on_hand),
+      held: n(x.held),
       left,
       sold30: n(x.sold),
       low: left <= shop.lowStockAt,

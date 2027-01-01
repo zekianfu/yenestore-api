@@ -25,8 +25,8 @@ import { v1 } from "./routes/v1";
  *   /telegram/webhook    bot updates (production; local development polls instead)
  *   /, /apply, /<shop>, /<shop>/<item>   short links: a preview page that opens the bot
  */
-/** A join link's token (shop team or Yene Store staff) is a secret until used: never logged. */
-export const logPath = (path: string) => path.replace(/^(\/v1\/(?:staff-)?join\/)[^/]+/, "$1…");
+/** A join link's token and a computer's sign-in code are secrets until used: never logged. */
+export const logPath = (path: string) => path.replace(/^(\/v1\/(?:(?:staff-)?join|computer)\/)[^/]+/, "$1…");
 
 export function createApp() {
   const app = new Hono();

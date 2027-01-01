@@ -57,6 +57,16 @@ const AM: Record<string, string> = {
   "Not that many left. Some may be held for a new order. Check the stock.":
     "ያን ያህል አልቀረም። የተወሰኑት ለአዲስ ትዕዛዝ ተይዘው ሊሆን ይችላል። ክምችቱን ያረጋግጡ።",
   "A price changed just now. Check the total and save again.": "አንድ ዋጋ አሁን ተቀይሯል። ጠቅላላውን አረጋግጠው እንደገና ያስቀምጡ።",
+  "This code is over. Make a new one on the computer.": "ይህ ኮድ ጊዜው አልፏል። በኮምፒውተሩ ላይ አዲስ ያውጡ።",
+  "The computer version is for people who run a shop.": "የኮምፒውተሩ ገጽ ሱቅ ለሚያስተዳድሩ ሰዎች ነው።",
+  "That isn't the number on the computer. Make a new code there.":
+    "ይህ በኮምፒውተሩ ላይ ያለው ቁጥር አይደለም። እዚያ አዲስ ኮድ ያውጡ።",
+  "This computer was signed out.": "ይህ ኮምፒውተር ወጥቷል።",
+  "Do this in Yene Store on your phone.": "ይህን በስልክዎ በየኔ ስቶር ውስጥ ያድርጉ።",
+  "The computer version comes with a bigger plan.": "የኮምፒውተሩ ገጽ ከትልቅ ዕቅድ ጋር ይመጣል።",
+  "An item is listed twice.": "አንድ ዕቃ ሁለት ጊዜ ተዘርዝሯል።",
+  "This shop's items aren't counted in stock.": "የዚህ ሱቅ ዕቃዎች ክምችት አይቆጠርም።",
+  "One of these items is gone. Reload the page.": "ከእነዚህ ዕቃዎች አንዱ የለም። ገጹን እንደገና ይክፈቱ።",
   "Sale not found.": "ሽያጩ አልተገኘም።",
   "This sale was already taken back.": "ይህ ሽያጭ አስቀድሞ ተሰርዟል።",
   "Only the owner or a manager can take this sale back.": "ይህን ሽያጭ መሰረዝ የሚችለው ባለቤቱ ወይም ሥራ አስኪያጅ ብቻ ነው።",

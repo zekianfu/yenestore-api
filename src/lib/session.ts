@@ -13,6 +13,8 @@ export interface SessionClaims {
   uid: number;
   /** The signed start_param the app was opened with. */
   sp?: string;
+  /** Signed in on a computer: its row in computer_logins (services/computer.ts). */
+  pc?: number;
   /** When Telegram's data was checked (seconds). */
   auth: number;
   /** Expiry (seconds). */

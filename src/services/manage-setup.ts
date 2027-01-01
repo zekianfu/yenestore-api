@@ -368,6 +368,6 @@ export function qrPng(link: string): Promise<Buffer> {
   return QRCode.toBuffer(link, { ...QR_OPTIONS, type: "png" });
 }
 
-function qrDataUrl(link: string): Promise<string> {
+export function qrDataUrl(link: string): Promise<string> {
   return QRCode.toDataURL(link, { ...QR_OPTIONS, width: 600 });
 }

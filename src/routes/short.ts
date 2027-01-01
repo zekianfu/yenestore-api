@@ -365,6 +365,9 @@ export function mountShortLinks(app: Hono) {
   });
 
   app.get("/", (c) => serve(c, "/", async () => homePage(ctxOf(c), await homeData(), yeneImage()), ""));
+  // The computer version is the app itself, at its own address.
+  app.get("/manage", (c) => c.redirect(`${env.MINIAPP_URL.replace(/\/+$/, "")}/manage`, 302));
+  app.get("/manage/*", (c) => c.redirect(`${env.MINIAPP_URL.replace(/\/+$/, "")}/manage`, 302));
   app.get("/about", (c) => serve(c, "/about", async () => aboutPage(ctxOf(c), yeneImage()), null));
   app.get("/apply", (c) => serve(c, "/apply", async () => applyPage(ctxOf(c), yeneImage()), null));
 

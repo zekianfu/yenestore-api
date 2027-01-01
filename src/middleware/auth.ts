@@ -3,6 +3,7 @@ import { env } from "../env";
 import { ApiError } from "../lib/errors";
 import { rateLimit } from "../lib/rate-limit";
 import { issueSession, readSession, shouldRenew, type SessionClaims } from "../lib/session";
+import { checkComputer } from "../services/computer";
 import { getUser, type User } from "../services/users";
 
 export type AuthEnv = { Variables: { session: SessionClaims; user: User } };
@@ -23,6 +24,7 @@ export const requireSession = createMiddleware<AuthEnv>(async (c, next) => {
     throw new ApiError(429, "rate_limited", "Too many requests. Please wait a moment.");
   }
 
+  if (claims.pc !== undefined) await checkComputer(claims, c.req.method, c.req.path);
   const user = await getUser(claims.uid);
   if (!user) throw new ApiError(401, "unauthorized", "Your session ended. Close and reopen the shop.");
 

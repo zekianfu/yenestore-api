@@ -18,6 +18,7 @@
  *   admin_a12               one ad to check (ads staff alert)
  *   admin_s<16 characters>  a link to join Yene Store's own staff
  *   apply | admin | join_<16 characters>
+ *   pc_<32 characters>       signing in on a computer, from the code on its screen (2 Jan)
  *   alerts | alerts_12      the buyer's item alerts, or one of them (from an alert message)
  *
  * `_` separates the parts; shop codes never contain it. Opening a link grants nothing by
@@ -38,6 +39,7 @@ export type Entry =
   | { kind: "admin"; requestId?: number; paymentId?: number; adId?: number }
   | { kind: "staffJoin"; token: string }
   | { kind: "join"; token: string }
+  | { kind: "computer"; code: string }
   | { kind: "alerts"; alertId?: number }
   | { kind: "unknown" };
 
@@ -102,6 +104,11 @@ export function parseStartParam(raw: string | undefined): Entry {
   if (parts[0] === "alerts") {
     const m = parts.length === 2 ? /^([1-9]\d{0,8})$/.exec(parts[1]!) : null;
     return m ? { kind: "alerts", alertId: Number(m[1]) } : { kind: "unknown" };
+  }
+  if (parts[0] === "pc") {
+    return parts.length === 2 && /^[0-9a-f]{32}$/.test(parts[1]!)
+      ? { kind: "computer", code: parts[1]! }
+      : { kind: "unknown" };
   }
   if (parts[0] === "join") {
     return parts.length === 2 && /^[A-Za-z0-9-]{16}$/.test(parts[1]!)
@@ -205,4 +212,7 @@ export function manageOrderLink(bot: string, code: string, orderNumber: number):
 }
 export function alertsLink(bot: string, alertId?: number): string {
   return `https://t.me/${bot}?startapp=alerts${alertId ? `_${alertId}` : ""}`;
+}
+export function computerLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=pc_${code}`;
 }
