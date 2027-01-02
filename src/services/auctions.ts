@@ -1590,6 +1590,15 @@ export async function shopAuctions(shopId: ShopId) {
   );
   return {
     auctions: rows,
+    /** Versions that already have an auction that isn't finished: they can't have a second one. */
+    busy: (
+      await db
+        .select({ variantId: auctions.variantId })
+        .from(auctions)
+        .where(
+          inShop(auctions.shopId, shopId, inArray(auctions.status, ["open", "checking", "won", "lapsed"])),
+        )
+    ).map((r) => r.variantId),
     allowed: await planAllows(shopId, "auction"),
     on: await isOn("auctions"),
     rules: await auctionRules(),
