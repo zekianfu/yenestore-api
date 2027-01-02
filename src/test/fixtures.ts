@@ -56,6 +56,8 @@ export async function resetDb() {
     earn_payouts, saved_items, deposit_moves, deposit_returns, bans, strikes, cheat_flags,
     things, thing_photos, id_checks, question_threads, question_messages, order_problems,
     shops, users restart identity cascade`);
+  // Auctions start switched off; the tests are about what they do when they are on.
+  await db.execute(sql`insert into feature_switches (key, enabled) values ('auctions', true)`);
   // The words that mean the same, as the migration made them.
   await db.execute(sql.raw(seedOf("0042_search.sql", "search_same")));
   // Shop kinds: exactly the built-in ones the migration made (its own INSERT, run again), so a

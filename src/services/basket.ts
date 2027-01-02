@@ -10,6 +10,7 @@ import { db } from "../db";
 import { orderItems, orders, products, productPhotos } from "../db/schema";
 import { inShop, type ShopId } from "../db/scope";
 import { ApiError } from "../lib/errors";
+import { sinceForgotten } from "./account";
 import { hasDiscounts } from "./discounts";
 import { kindOf } from "./kinds";
 import { lastDeliveryZone } from "./orders";
@@ -81,7 +82,13 @@ export async function orderAgain(userId: number, code: string, publicId: string)
   const [order] = await db
     .select({ id: orders.id })
     .from(orders)
-    .where(inShop(orders.shopId, shopId, and(eq(orders.publicId, publicId), eq(orders.buyerId, userId))));
+    .where(
+      inShop(
+        orders.shopId,
+        shopId,
+        and(eq(orders.publicId, publicId), eq(orders.buyerId, userId), sinceForgotten(userId)),
+      ),
+    );
   if (!order) throw new ApiError(404, "not_found", "Order not found.");
   const items = await db
     .select({ variantId: orderItems.variantId, qty: orderItems.qty, name: orderItems.productName })

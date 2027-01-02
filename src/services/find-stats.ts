@@ -16,6 +16,7 @@ import { db } from "../db";
 import { shopMembers } from "../db/schema";
 import { log } from "../lib/logger";
 import { cleanText } from "../lib/find-text";
+import { cutText } from "../lib/text";
 
 const FLUSH_MS = 10_000;
 /** Answers within these many milliseconds, and the rest (search_totals.waits). */
@@ -74,7 +75,7 @@ export const looksPrivate = (words: string) =>
   /\d{7,}/.test(words.replace(/(?<=\d)[\s.-]+(?=\d)/g, ""));
 
 /** The form a search is counted under. */
-export const countedAs = (words: string) => cleanText(words).slice(0, KEPT_LENGTH).trim();
+export const countedAs = (words: string) => cutText(cleanText(words), KEPT_LENGTH).trim();
 
 export interface SearchCounted {
   words: string;
@@ -235,7 +236,10 @@ export async function topSearches(opts: {
   /** Only searches that found nothing the last time they were made. */
   nothing?: boolean;
   categories?: readonly string[];
-  /** Made by at least this many people: fewer could point at someone. */
+  /**
+   * Made by about this many people: fewer could point at someone. One person counts once a day, so it
+   * is asked of a single day: three days of the same person are not three people.
+   */
   atLeast?: number;
   /** Found at most this many items the last time. */
   itemsAtMost?: number;
@@ -259,7 +263,7 @@ export async function topSearches(opts: {
       ${opts.categories ? sql`and category in (select value from jsonb_array_elements_text(${JSON.stringify(opts.categories)}::jsonb))` : sql``}
       ${opts.withHidden ? sql`` : sql`and words not in (${HIDDEN})`}
     group by words
-    having sum(searches) >= ${opts.atLeast ?? 1}
+    having max(searches) >= ${opts.atLeast ?? 1}
       ${opts.nothing === undefined ? sql`` : opts.nothing ? sql`and (array_agg(items order by day desc))[1] = 0` : sql`and (array_agg(items order by day desc))[1] > 0`}
       ${opts.itemsAtMost === undefined ? sql`` : sql`and (array_agg(items order by day desc))[1] <= ${opts.itemsAtMost}`}
     order by searches desc, words limit ${opts.limit}`);

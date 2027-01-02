@@ -14,6 +14,7 @@ import {
   auctionView,
   buyNow,
   countOpen,
+  checkAuction,
   createAuction,
   dropLimit,
   finishAuction,
@@ -197,33 +198,39 @@ r.get("/manage/:code/auctions", async (c) => {
   const { shopId } = await requireMember(c.get("user").id, codeOf(c));
   return c.json(await shopAuctions(shopId));
 });
+const newAuction = z.object({
+  productId: z.string().regex(/^[A-Za-z0-9]{6}$/),
+  variantId: positiveInt,
+  firstSantim: santim,
+  stepSantim: santim,
+  reserveSantim: santim.nullable().default(null),
+  buyNowSantim: santim.nullable().default(null),
+  startsAt: z.iso.datetime({ offset: true }).nullable().default(null),
+  endsAt: z.iso.datetime({ offset: true }),
+  channels: z.array(positiveInt).max(10).default([]),
+  fee: z
+    .object({
+      method: z.enum(["telebirr", "bank"]),
+      reference: z.string().max(60),
+      receiptKey: z.string().max(120),
+      amountSantim: santim,
+    })
+    .nullable()
+    .default(null),
+});
+/** Asked before the shop is shown where to send its hosting fee. */
+r.post("/manage/:code/auctions/check", async (c) => {
+  const user = c.get("user");
+  const { shop, shopId } = await requireMember(user.id, codeOf(c), EDITORS);
+  await calm(user.id, "auction-check", 60);
+  await checkAuction(shop, shopId, user.id, await body(c, newAuction));
+  return c.json({ ok: true });
+});
 r.post("/manage/:code/auctions", async (c) => {
   const user = c.get("user");
   const { shop, shopId } = await requireMember(user.id, codeOf(c), EDITORS);
   await calm(user.id, "auction", 30);
-  const input = await body(
-    c,
-    z.object({
-      productId: z.string().regex(/^[A-Za-z0-9]{6}$/),
-      variantId: positiveInt,
-      firstSantim: santim,
-      stepSantim: santim,
-      reserveSantim: santim.nullable().default(null),
-      buyNowSantim: santim.nullable().default(null),
-      startsAt: z.iso.datetime({ offset: true }).nullable().default(null),
-      endsAt: z.iso.datetime({ offset: true }),
-      channels: z.array(positiveInt).max(10).default([]),
-      fee: z
-        .object({
-          method: z.enum(["telebirr", "bank"]),
-          reference: z.string().max(60),
-          receiptKey: z.string().max(120),
-          amountSantim: santim,
-        })
-        .nullable()
-        .default(null),
-    }),
-  );
+  const input = await body(c, newAuction);
   const a = await createAuction(shop, shopId, user.id, input);
   // The auction stands even when its post can't be made; the page says so.
   let posted: string | null = null;

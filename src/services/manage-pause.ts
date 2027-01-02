@@ -80,7 +80,7 @@ export async function pauseShop(shopId: ShopId, actorId: number, until: string |
       throw new ApiError(
         409,
         "conflict",
-        "People are bidding in your auction. Wait until it ends, or stop it first.",
+        "Your auction is still running. Wait until it ends, or stop it first.",
       );
     if (!own && (await hasLiveGroup(shopId, tx)))
       throw new ApiError(

@@ -62,6 +62,8 @@ export const DEFAULT_OFF: ReadonlySet<SwitchKey> = new Set([
   "signup_terms",
   "signup_approval",
   "signup_reapply_wait",
+  // The owner opens auctions when everything around them is ready (2 January 2027).
+  "auctions",
 ]);
 
 /** What a person sees when they run into a switched-off feature. */

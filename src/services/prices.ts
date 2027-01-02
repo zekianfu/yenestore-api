@@ -82,6 +82,16 @@ export async function stepsOf(shopId: ShopId, productIds: number[], conn: Conn =
   return out;
 }
 
+/** No step may bring one piece below this. */
+const LEAST_UNIT = 100;
+
+/**
+ * The steps that still make sense for something that costs this much. The shop may have lowered its
+ * normal price since it set them, or a size may cost less than the others.
+ */
+export const stepsAt = (steps: Step[], priceSantim: number): Step[] =>
+  steps.filter((s) => priceSantim - s.offSantim >= LEAST_UNIT);
+
 /** The step a number of pieces reaches, or none. */
 export function stepFor(steps: Step[], pieces: number): Step | null {
   let best: Step | null = null;
@@ -137,15 +147,15 @@ export async function priceLines(
     const n = qty.get(r.id) ?? 0;
     const w = steps.get(r.productId);
     const pieces = w?.together === false ? n : (ofProduct.get(r.productId) ?? n);
-    const step = w ? stepFor(w.steps, pieces) : null;
-    // A step can be wider than a cheap size costs: then that size has no step price.
-    const stepPrice = step && step.offSantim < r.priceSantim ? r.priceSantim - step.offSantim : null;
+    const usable = w ? stepsAt(w.steps, r.priceSantim) : [];
+    const step = stepFor(usable, pieces);
+    const stepPrice = step ? r.priceSantim - step.offSantim : null;
     const deal = deals.get(r.id);
     let unit = r.priceSantim;
     let kind: PricedLine["kind"] = null;
     if (deal && deal.priceSantim < unit) [unit, kind] = [deal.priceSantim, "deal"];
     if (stepPrice !== null && stepPrice < unit) [unit, kind] = [stepPrice, "wholesale"];
-    const further = w?.steps.find((s) => s.qty > pieces && r.priceSantim - s.offSantim < unit);
+    const further = usable.find((s) => s.qty > pieces && r.priceSantim - s.offSantim < unit);
     out.set(r.id, {
       variantId: r.id,
       productId: r.productId,
@@ -156,10 +166,7 @@ export async function priceLines(
       dealItemId: kind === "deal" ? deal!.dealItemId : null,
       atLeast: w?.only ? w.steps[0]!.qty : null,
       pieces,
-      next:
-        further && further.offSantim < r.priceSantim
-          ? { qty: further.qty, unitSantim: r.priceSantim - further.offSantim }
-          : null,
+      next: further ? { qty: further.qty, unitSantim: r.priceSantim - further.offSantim } : null,
       maxQty: w ? MAX_WHOLESALE_QTY : null,
     });
   }
@@ -237,7 +244,7 @@ export async function pricedNow<T extends CardPrice & { id: number }>(
       .map((r) => {
         const deal = deals.get(r.id);
         const step =
-          first && first.offSantim < r.priceSantim ? r.priceSantim - first.offSantim : r.priceSantim;
+          first && stepsAt([first], r.priceSantim).length ? r.priceSantim - first.offSantim : r.priceSantim;
         return deal && deal.priceSantim < step
           ? { price: deal.priceSantim, was: dealWas(r.priceSantim, deal), ends: deal.endsAt }
           : { price: step, was: null, ends: null };

@@ -191,6 +191,7 @@ async function lockGroup(tx: Tx, id: number): Promise<Group & { over: boolean }>
 async function takePlace(tx: Tx, g: Group, shop: Shop, user: User, input: PlaceInput) {
   const shopId = trustedShopId(shop.id);
   if (input.fulfilment === "delivery") {
+    await requireOn("delivery", tx);
     if (!shop.deliveryEnabled) throw new ApiError(422, "validation_failed", "This shop doesn't deliver.");
     if (!input.zoneId || !input.address?.trim())
       throw new ApiError(422, "validation_failed", "Choose your area and type the address.");
@@ -439,6 +440,8 @@ export async function orderPlaces(groupId?: number): Promise<void> {
         log.warn("ordering a place failed", { member: r.id, err });
         continue; // Tried again in the next round.
       }
+      // Ordering or delivery is switched off for a while: the place is kept until it is back.
+      if (err.code === "feature_off") continue;
       await placeFailed(r.id, err);
     }
 }

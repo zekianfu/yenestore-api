@@ -16,7 +16,7 @@ import { ApiError } from "../lib/errors";
 import { both, etbBoth } from "../lib/say";
 import { adminPaymentLink, adminReturnLink, auctionLink, depositLink } from "../lib/start-param";
 import { auctionRules } from "./auctions";
-import { requireNotBanned } from "./bans";
+import { banOf } from "./bans";
 import {
   checkers,
   cleanReference,
@@ -29,13 +29,14 @@ import {
 import { coveredBy, MY_DEPOSIT, spendable, walletOf } from "./deposit-wallet";
 import { queueMessage } from "./queue";
 import { createPersonUpload, mediaUrl, paperExists, personKeyOk, type ImageType } from "./storage";
-import { requireOn } from "./switches";
+import { isOn } from "./switches";
 import type { User } from "./users";
 
 const BOT = env.TELEGRAM_BOT_USERNAME;
 const MIN = 10_00;
 const MAX = 1_000_000_00;
-const MAX_WAITING = 2;
+/** The app stops offering to pay at 2. Money sent anyway is still written down, up to this many. */
+const MAX_WAITING = 5;
 
 // ── Paying it ────────────────────────────────────────────────
 
@@ -47,12 +48,14 @@ const invalid = (field: string, message: string) =>
   new ApiError(422, "validation_failed", message, { [field]: "Check" });
 
 export async function createDepositUpload(user: User, contentType: ImageType) {
-  await requireOn("auctions");
   needPhone(user);
-  await requireNotBanned(user, "auction");
   return createPersonUpload(user.id, "fee", contentType);
 }
 
+/**
+ * The money is sent by now, so it is written down even if auctions were switched off or the person
+ * was banned meanwhile: they can always ask for it back.
+ */
 export async function submitDeposit(
   user: User,
   raw: {
@@ -64,7 +67,6 @@ export async function submitDeposit(
     auctionId: string | null;
   },
 ): Promise<void> {
-  await requireOn("auctions");
   needPhone(user);
   const amount = raw.amountSantim;
   if (!Number.isInteger(amount) || amount % 100 !== 0) throw invalid("amountSantim", "Use whole birr.");
@@ -82,7 +84,6 @@ export async function submitDeposit(
   try {
     await db.transaction(async (tx) => {
       await tx.execute(sql`select 1 from users where id = ${user.id} for no key update`);
-      await requireNotBanned(user, "auction", tx);
       const waiting = await tx
         .select({ id: payments.id })
         .from(payments)
@@ -97,7 +98,7 @@ export async function submitDeposit(
         throw new ApiError(
           409,
           "conflict",
-          "Two payments are already waiting to be checked. Please wait for them.",
+          "Some payments are already waiting to be checked. Please wait for them.",
         );
       const [pay] = await tx
         .insert(payments)
@@ -144,14 +145,24 @@ export async function depositConfirmed(tx: Tx, p: Payment) {
           and(eq(auctions.id, p.auctionId), eq(auctions.status, "open"), sql`${auctions.endsAt} > now()`),
         )
     : [];
+  const [who] = await tx
+    .select({ id: users.id, phone: users.phone })
+    .from(users)
+    .where(eq(users.id, p.submittedBy));
+  const canBid = (await isOn("auctions", tx)) && (await banOf(who!, "auction", tx)) === null;
   const upTo = etbBoth(coveredBy(free, a?.pct || depositPct || 5));
   await queueMessage(tx, {
     chatId: p.submittedBy,
     dedupeKey: `pay${p.id}:confirmed:${p.submittedBy}`,
-    text: both(
-      `Your deposit arrived, thank you. You can now bid up to ${upTo.en}.`,
-      `መያዣዎ ደርሷል፣ እናመሰግናለን። አሁን እስከ ${upTo.am} ድረስ ዋጋ መስጠት ይችላሉ።`,
-    ),
+    text: canBid
+      ? both(
+          `Your deposit arrived, thank you. You can now bid up to ${upTo.en}.`,
+          `መያዣዎ ደርሷል፣ እናመሰግናለን። አሁን እስከ ${upTo.am} ድረስ ዋጋ መስጠት ይችላሉ።`,
+        )
+      : both(
+          "Your deposit arrived, thank you. You can't bid right now, but you can ask for it back at any time.",
+          "መያዣዎ ደርሷል፣ እናመሰግናለን። አሁን ዋጋ መስጠት አይችሉም፤ ገንዘቡ እንዲመለስልዎ በማንኛውም ጊዜ መጠየቅ ይችላሉ።",
+        ),
     buttons: [
       [
         a

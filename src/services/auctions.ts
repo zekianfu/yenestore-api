@@ -339,7 +339,28 @@ const hourInAddis = (d: Date) =>
   );
 const minuteInAddis = (d: Date) => d.getUTCMinutes();
 
-export async function createAuction(shop: Shop, shopId: ShopId, actorId: number, input: AuctionInput) {
+/** Everything was fine: thrown to take a try back. */
+class Fine extends Error {}
+
+/** Before a shop sends money for it: would this auction be accepted? Nothing is kept. */
+export async function checkAuction(shop: Shop, shopId: ShopId, actorId: number, input: AuctionInput) {
+  try {
+    await makeAuction(shop, shopId, actorId, { ...input, fee: null }, true);
+  } catch (err) {
+    if (!(err instanceof Fine)) throw err;
+  }
+}
+
+export const createAuction = (shop: Shop, shopId: ShopId, actorId: number, input: AuctionInput) =>
+  makeAuction(shop, shopId, actorId, input, false);
+
+async function makeAuction(
+  shop: Shop,
+  shopId: ShopId,
+  actorId: number,
+  input: AuctionInput,
+  onlyCheck: boolean,
+) {
   await requireOn("auctions");
   if (shop.status !== "open") throw new ApiError(409, "shop_closed", "Open your shop first.");
   for (const k of ["firstSantim", "stepSantim", "reserveSantim", "buyNowSantim"] as const) {
@@ -416,23 +437,14 @@ export async function createAuction(shop: Shop, shopId: ShopId, actorId: number,
     if (mine.length >= OPEN_AT_ONCE)
       throw new ApiError(409, "conflict", `At most ${OPEN_AT_ONCE} auctions at a time.`);
     const due = hostFee(at, rules);
-    if (due > 0 && !fee)
+    if (due > 0 && !fee && !onlyCheck)
       throw new ApiError(409, "conflict", "Hosting an auction costs a fee.", {
         fee: "Due",
         amountSantim: due,
       });
-    // A badge that came meanwhile, or a new price: never keep money that isn't owed.
-    if (fee && fee.amountSantim !== due)
-      throw new ApiError(
-        409,
-        "conflict",
-        due === 0
-          ? "You don't have to pay any more. Open the page again."
-          : "The fee changed. Check it and send again.",
-        { amount: "Changed", amountSantim: due },
-      );
     if (!(await putAside(tx, shopId, v.id, 1)))
       throw new ApiError(409, "out_of_stock", "None of this item is free. Check the stock.");
+    if (onlyCheck) throw new Fine();
     const [a] = await tx
       .insert(auctions)
       .values({
@@ -444,7 +456,7 @@ export async function createAuction(shop: Shop, shopId: ShopId, actorId: number,
         stepSantim: input.stepSantim,
         reserveSantim: input.reserveSantim,
         buyNowSantim: input.buyNowSantim,
-        startsAt: starts,
+        startsAt: new Date(begin),
         endsAt: ends,
         createdBy: actorId,
         depositPct: rules.depositPct,
@@ -458,30 +470,57 @@ export async function createAuction(shop: Shop, shopId: ShopId, actorId: number,
       target: `auction:${a!.id}`,
       data: { first: input.firstSantim, ends: ends.toISOString(), ...(due > 0 ? { fee: due } : {}) },
     });
-    if (fee && due > 0) {
+    // The money is sent by now, so it is always written down. A badge that came meanwhile makes the
+    // auction free and the fee goes back; with a new price the team decides about what was sent.
+    if (fee) {
       const [pay] = await tx
         .insert(payments)
         .values({
           kind: "hosting",
           shopId,
           auctionId: a!.id,
-          amountSantim: due,
+          amountSantim: fee.amountSantim,
           method: fee.method,
           reference: fee.reference,
           receiptKey: fee.receiptKey,
           submittedBy: actorId,
+          ...(due === 0
+            ? { status: "to_refund" as const, note: "The shop got its badge: this auction is free." }
+            : {}),
         })
         .returning({ id: payments.id });
       const item = title(await itemOf(a!, tx));
-      const sum = etbBoth(due);
+      const sum = etbBoth(fee.amountSantim);
+      const now = etbBoth(due);
+      if (due === 0)
+        await tellShop(
+          tx,
+          a!,
+          "free",
+          both(
+            `Your shop has the badge, so this auction is free: ${item}\nWe will send your fee back.`,
+            `ሱቅዎ ባጅ ስላለው ይህ ጨረታ ነፃ ነው፦ ${item}\nክፍያዎን መልሰን እንልካለን።`,
+          ),
+        );
       for (const id of await checkers(tx))
         await queueMessage(tx, {
           chatId: id,
           dedupeKey: `pay${pay!.id}:staff:${id}`,
-          text: both(
-            `New payment to check: ${at.name}, ${sum.en} to host an auction (${item}). It starts when you confirm it.`,
-            `የሚረጋገጥ አዲስ ክፍያ፦ ${at.name}፣ ጨረታ ለማካሄድ ${sum.am} (${item})። ሲያረጋግጡ ይጀምራል።`,
-          ),
+          text:
+            due === 0
+              ? both(
+                  `Fee to send back: ${at.name}, ${sum.en}. The shop has the badge now, so its auction is free.`,
+                  `የሚመለስ ክፍያ፦ ${at.name}፣ ${sum.am}። ሱቁ አሁን ባጅ ስላለው ጨረታው ነፃ ነው።`,
+                )
+              : fee.amountSantim === due
+                ? both(
+                    `New payment to check: ${at.name}, ${sum.en} to host an auction (${item}). It starts when you confirm it.`,
+                    `የሚረጋገጥ አዲስ ክፍያ፦ ${at.name}፣ ጨረታ ለማካሄድ ${sum.am} (${item})። ሲያረጋግጡ ይጀምራል።`,
+                  )
+                : both(
+                    `New payment to check: ${at.name}, ${sum.en} to host an auction (${item}). The fee is ${now.en} now. Confirm it, or send it back.`,
+                    `የሚረጋገጥ አዲስ ክፍያ፦ ${at.name}፣ ጨረታ ለማካሄድ ${sum.am} (${item})። ክፍያው አሁን ${now.am} ነው። ያረጋግጡ ወይም ይመልሱ።`,
+                  ),
           buttons: [
             [{ text: both("Check it", "ይመልከቱ"), url: adminPaymentLink(env.TELEGRAM_BOT_USERNAME, pay!.id) }],
           ],
@@ -957,7 +996,7 @@ async function tellLosers(tx: Tx, a: Auction, item: string, stopped?: string) {
     await queueMessage(tx, {
       chatId: p.id,
       // The followers' lane (runner.ts): "f" and a number.
-      dedupeKey: `f${a.shopId}:auction${a.id}:${p.id}`,
+      dedupeKey: `f${a.shopId}:auction${a.id}:${stopped !== undefined ? "stop:" : ""}${p.id}`,
       silent: true,
       text:
         stopped !== undefined
@@ -1037,7 +1076,18 @@ export async function closeIfOver(id: number): Promise<void> {
         a.priceSantim === null ||
         (a.reserveSantim !== null && a.priceSantim < a.reserveSantim)
       ) {
-        await endUnsold(tx, a, "unsold");
+        const n = await endUnsold(tx, a, "unsold");
+        const item = title(await itemOf(a, tx));
+        await tellShop(
+          tx,
+          a,
+          "unsold",
+          both(
+            `Your auction ended: ${item}\nOur team took bids out, so it wasn't sold. You can start it again.`,
+            `ጨረታዎ አብቅቷል፦ ${item}\nቡድናችን የተሰጡ ዋጋዎችን ስላወጣ አልተሸጠም። እንደገና መጀመር ይችላሉ።`,
+          ),
+        );
+        await tellLosers(tx, n, item);
         return;
       }
       await win(tx, a, shop, a.leaderId, a.priceSantim, 1);
@@ -1083,6 +1133,45 @@ async function winnerLate(id: number) {
         counts: true,
         depositSantim: await heldFor(tx, a.winnerId!, `auction:${a.id}`),
       });
+  });
+}
+
+/** The winner's order was cancelled: the shop can still offer the piece to the next person. */
+async function winCancelled(id: number) {
+  const [found] = await db.select({ shopId: auctions.shopId }).from(auctions).where(eq(auctions.id, id));
+  await db.transaction(async (tx) => {
+    await lockShop(tx, found!.shopId);
+    const a = await lockAuction(tx, eq(auctions.id, id));
+    const [o] = a.orderId
+      ? await tx.select({ status: orders.status }).from(orders).where(eq(orders.id, a.orderId))
+      : [];
+    if (a.status !== "sold" || o?.status !== "cancelled") return;
+    await tx
+      .update(bids)
+      .set({ passedAt: sql`now()` })
+      .where(and(eq(bids.auctionId, id), eq(bids.userId, a.winnerId!)));
+    // The cancelled order put the piece back on the shelf. Sold meanwhile: there is nothing to offer.
+    const held = await putAside(tx, trustedShopId(a.shopId), a.variantId, 1);
+    await tx
+      .update(auctions)
+      .set({
+        status: held ? "lapsed" : "unsold",
+        orderId: null,
+        winUntil: held ? sql`now() + make_interval(hours => ${DECIDE_HOURS})` : null,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(auctions.id, id));
+    if (!held) return;
+    const item = title(await itemOf(a, tx));
+    await tellShop(
+      tx,
+      a,
+      `cancelled:${a.offers}`,
+      both(
+        `The winner's order was cancelled: ${item}\nYou can offer it to the next person, or start again. After 2 days it goes back on your shelf.`,
+        `የአሸናፊው ትዕዛዝ ተሰርዟል፦ ${item}\nለቀጣዩ ሰው ማቅረብ ወይም እንደገና መጀመር ይችላሉ። ከ2 ቀን በኋላ ወደ መደርደሪያዎ ይመለሳል።`,
+      ),
+    );
   });
 }
 
@@ -1312,7 +1401,7 @@ export async function saidBought(shopId: ShopId, actorId: number, id: number, bo
   });
 }
 
-/** An owner can't take a break while people are bidding (manage-pause.ts). */
+/** An owner can't take a break while people are bidding, or an auction they paid for runs (manage-pause.ts). */
 export async function hasLiveAuction(shopId: ShopId, conn: Conn = db): Promise<boolean> {
   const [a] = await conn
     .select({ id: auctions.id })
@@ -1323,7 +1412,14 @@ export async function hasLiveAuction(shopId: ShopId, conn: Conn = db): Promise<b
         shopId,
         or(
           inArray(auctions.status, ["checking", "won"]),
-          and(eq(auctions.status, "open"), gt(auctions.bids, 0)),
+          and(
+            eq(auctions.status, "open"),
+            or(
+              gt(auctions.bids, 0),
+              sql`exists (select 1 from ${payments} where ${payments.auctionId} = ${auctions.id}
+                and ${payments.kind} = 'hosting' and ${payments.status} = 'confirmed')`,
+            ),
+          ),
         )!,
       ),
     )
@@ -1430,8 +1526,18 @@ export async function auctionSweep() {
       const [f] = await tx.select({ shopId: auctions.shopId }).from(auctions).where(eq(auctions.id, id));
       await lockShop(tx, f!.shopId);
       const a = await lockAuction(tx, eq(auctions.id, id));
-      if (["paying", "open", "checking", "lapsed"].includes(a.status))
-        await stopLocked(tx, a, "system", "The shop can't sell it now. · ሱቁ አሁን መሸጥ አይችልም።");
+      if (!["paying", "open", "checking", "lapsed"].includes(a.status)) return;
+      await stopLocked(tx, a, "system", "The shop can't sell it now. · ሱቁ አሁን መሸጥ አይችልም።");
+      const item = title(await itemOf(a, tx));
+      await tellShop(
+        tx,
+        a,
+        "stopped",
+        both(
+          `Your auction was stopped: ${item}\nYour shop or this item isn't open to buyers now.`,
+          `ጨረታዎ ቆሟል፦ ${item}\nሱቅዎ ወይም ይህ ዕቃ አሁን ለገዢዎች ክፍት አይደለም።`,
+        ),
+      );
     }),
   );
   if (!(await isOn("auctions"))) return;
@@ -1441,14 +1547,19 @@ export async function auctionSweep() {
     "closing an auction failed",
     closeIfOver,
   );
-  // Something in the winner's way that isn't theirs: the shop isn't open, it blocked them, or
-  // ordering is off. Noted as it happens, because afterwards nobody could tell.
+  // Something in the winner's way that isn't theirs: the shop isn't open, it blocked them, ordering
+  // is off, the item is gone, or there is no way to get it. Noted as it happens, because afterwards
+  // nobody could tell.
   const ordering = await isOn("ordering");
+  const delivery = await isOn("delivery");
   await db.execute(sql`
     update auctions a set win_blocked_at = now()
-    from shops s, users u
+    from shops s, users u, products p, shop_kinds k
     where a.status = 'won' and a.win_blocked_at is null and s.id = a.shop_id and u.id = a.winner_id
-      and (s.status <> 'open' or ${!ordering}
+      and p.id = a.product_id and k.key = s.type
+      and (s.status <> 'open' or p.deleted_at is not null
+        or (k.mode <> 'ask' and (${!ordering} or (not s.pickup_enabled and (${!delivery} or not s.delivery_enabled
+          or not exists (select 1 from delivery_zones z where z.shop_id = s.id and z.active)))))
         or exists (select 1 from buyer_blocks b where (b.shop_id = a.shop_id or b.shop_id is null)
                    and (b.user_id = u.id or b.phone = u.phone)))`);
   await each(
@@ -1457,6 +1568,13 @@ export async function auctionSweep() {
     ),
     "a winner's time failed",
     winnerLate,
+  );
+  await each(
+    await db.execute<{ id: number }>(sql`
+      select a.id from auctions a join orders o on o.shop_id = a.shop_id and o.id = a.order_id
+      where a.status = 'sold' and o.status = 'cancelled' limit 200`),
+    "a cancelled win failed",
+    winCancelled,
   );
   await each(
     await db.execute<{ id: number }>(
@@ -1547,6 +1665,39 @@ export async function removeBidder(userId: number) {
     where b.user_id = ${userId} and b.removed_at is null and a.status in ('open', 'checking', 'won', 'lapsed')`);
   for (const r of rows) await db.transaction((tx) => removeFrom(tx, Number(r.id), userId));
 }
+
+/**
+ * After bids were taken out: what the app had bid against them, above the price that is right now,
+ * goes too. Otherwise a person would stay bound to a bid that answered someone who isn't there.
+ */
+async function settleAfterRemoval(tx: Tx, a: Auction): Promise<Auction> {
+  const now = await settle(tx, a);
+  if (now.leaderId === null || now.priceSantim === null) return now;
+  const over = await tx
+    .update(bids)
+    .set({ removedAt: sql`now()` })
+    .where(
+      and(
+        eq(bids.auctionId, a.id),
+        eq(bids.auto, true),
+        isNull(bids.removedAt),
+        gt(bids.amountSantim, now.priceSantim),
+      ),
+    )
+    .returning({ id: bids.id });
+  if (!over.length) return now;
+  // The leader's bid at this price may have been only one of those.
+  const [top] = await tx
+    .select({ n: sql<number>`coalesce(max(${bids.amountSantim}), 0)`.mapWith(Number) })
+    .from(bids)
+    .where(and(eq(bids.auctionId, a.id), eq(bids.userId, now.leaderId), isNull(bids.removedAt)));
+  if (top!.n < now.priceSantim)
+    await tx
+      .insert(bids)
+      .values({ auctionId: a.id, userId: now.leaderId, amountSantim: now.priceSantim, auto: true });
+  return settle(tx, now);
+}
+
 async function removeFrom(tx: Tx, auctionId: number, userId: number) {
   const a = await lockAuction(tx, eq(auctions.id, auctionId));
   const running = a.status === "open" || a.status === "checking";
@@ -1557,7 +1708,7 @@ async function removeFrom(tx: Tx, auctionId: number, userId: number) {
     .where(and(eq(bids.auctionId, a.id), eq(bids.userId, userId), isNull(bids.removedAt)));
   await tx.delete(bidLimits).where(and(eq(bidLimits.auctionId, a.id), eq(bidLimits.userId, userId)));
   if (running) {
-    let now = await settle(tx, a);
+    let now = await settleAfterRemoval(tx, a);
     // Someone who was passed leads again. Their deposit was free meanwhile: if it is used or sent
     // back by now, they aren't held to that old bid.
     while (now.leaderId !== null && now.depositPct > 0) {
@@ -1569,7 +1720,7 @@ async function removeFrom(tx: Tx, auctionId: number, userId: number) {
         .set({ removedAt: sql`now()` })
         .where(and(eq(bids.auctionId, a.id), eq(bids.userId, passed), isNull(bids.removedAt)));
       await tx.delete(bidLimits).where(and(eq(bidLimits.auctionId, a.id), eq(bidLimits.userId, passed)));
-      now = await settle(tx, a);
+      now = await settleAfterRemoval(tx, a);
     }
   }
   // A banned winner's time is over now. The shop can offer it to the next person, and no mark is
@@ -1603,21 +1754,28 @@ onBan(async (ban) => {
     });
 });
 
-/** An account can't be deleted while it leads or has won: others count on that bid (account.ts). */
+/**
+ * An account can't be deleted while it has a bid in a running auction, or has won one (account.ts).
+ * Others count on that bid, and taking a high one back this way would bring the price down again.
+ */
 export async function owesAuction(userId: number, conn: Conn = db): Promise<boolean> {
   const [a] = await conn
     .select({ id: auctions.id })
     .from(auctions)
     .where(
       or(
-        and(eq(auctions.leaderId, userId), inArray(auctions.status, ["open", "checking"])),
+        and(
+          inArray(auctions.status, ["open", "checking"]),
+          sql`exists (select 1 from ${bids} where ${bids.auctionId} = ${auctions.id}
+            and ${bids.userId} = ${userId} and ${bids.removedAt} is null)`,
+        ),
         and(eq(auctions.winnerId, userId), eq(auctions.status, "won")),
       ),
     )
     .limit(1);
   return !!a;
 }
-/** Inside the deletion: bids that don't lead are taken out, and limits forgotten. */
+/** Inside the deletion: bids in auctions waiting for the shop are taken out, and limits forgotten. */
 export async function forgetBidder(tx: Tx, userId: number) {
   const rows = await tx.execute<{ id: number }>(sql`
     select distinct a.id from auctions a join bids b on b.auction_id = a.id

@@ -31,6 +31,7 @@ import {
 } from "./auctions";
 import { addBan, applyBans } from "./bans";
 import { auctionPostTurn } from "./channels";
+import { sendOutbox } from "../jobs/runner";
 import { pauseShop } from "./manage-pause";
 import { clearSwitchCache, setSwitch } from "./switches";
 import type { User } from "./users";
@@ -431,6 +432,91 @@ describe("cheating and stopping", () => {
   });
 });
 
+describe("after the reviews of 2 January", () => {
+  const finish = async (who: User, id: string) =>
+    expect((await call(who, "POST", `/auctions/${id}/finish`, pickup)).status).toBe(200);
+
+  it("is off until the team opens it", async () => {
+    await db.execute(sql`delete from feature_switches where key = 'auctions'`);
+    clearSwitchCache();
+    await expect(start()).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("begins now when the chosen start has passed, so its length is the one shown", async () => {
+    const x = await start({ startsAt: new Date(Date.now() - 3 * 3600_000).toISOString() });
+    expect((await row(x.id)).startsAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  it("takes out what the app bid against a cheater: nobody is bound to a price that wasn't real", async () => {
+    const x = await start();
+    await bid(a, x.publicId, 15_000, 30_000);
+    await bid(c, x.publicId, 25_000);
+    expect(await row(x.id)).toMatchObject({ leaderId: a.id, priceSantim: etb(25_500) });
+    const why = { reason: "cheating" as const, note: "Fake bids", days: 90 };
+    await addBan(admin.id, { userId: c.id, areas: ["auction"], ...why });
+    await applyBans();
+    expect(await row(x.id)).toMatchObject({ leaderId: a.id, priceSantim: etb(15_000) });
+    await bid(b, x.publicId, 16_000);
+    expect(await row(x.id)).toMatchObject({ leaderId: a.id, priceSantim: etb(16_500) });
+  });
+
+  it("gives no mark when the item was deleted or there was no way to get it", async () => {
+    for (const block of [
+      () => db.execute(sql`update products set deleted_at = now()`),
+      () => db.execute(sql`update shops set delivery_enabled = false, pickup_enabled = false`),
+    ]) {
+      await db.execute(sql`update products set deleted_at = null`);
+      const x = await start();
+      await bid(a, x.publicId, 15_000);
+      await end(x.id);
+      await block();
+      await marketSweep();
+      await late(x.id);
+      expect((await row(x.id)).winBlockedAt).not.toBeNull();
+      expect(await db.select().from(strikes)).toHaveLength(0);
+      await db.execute(sql`update auctions set status = 'stopped'`);
+    }
+  });
+
+  it("lets the shop offer it again after the winner's order was cancelled, and the team sees who did", async () => {
+    const x = await start();
+    await bid(a, x.publicId, 15_000);
+    await bid(b, x.publicId, 16_000);
+    await end(x.id);
+    await finish(b, x.publicId);
+    const [o] = await db.select().from(orders);
+    const r = await call(owner, "POST", `/manage/bole-mobile/orders/${o!.number}/status`, {
+      to: "cancelled",
+      reason: "other",
+      note: "It fell",
+    });
+    expect(r.status).toBe(200);
+    await marketSweep();
+    expect(await row(x.id)).toMatchObject({ status: "lapsed", orderId: null });
+    expect(await stockOf(s.variants[0]!)).toEqual({ onHand: 2, held: 1 });
+    expect((await shopAuction(s.shopId, x.id, { id: owner.id, role: "owner" })).next?.name).toBe("Liya A.");
+    expect(await db.select().from(cheatFlags)).toMatchObject([{ kind: "sale_cancelled", shopId: s.shopId }]);
+    expect(await db.select().from(strikes)).toHaveLength(0);
+  });
+
+  it("keeps an item in an auction from being deleted", async () => {
+    await start();
+    const r = await call(owner, "DELETE", `/manage/bole-mobile/products/${s.productPublicIds[0]}`);
+    expect(r.status).toBe(409);
+  });
+
+  it("tells the people who bid how it ended, also while following shops is switched off", async () => {
+    const x = await start();
+    await bid(a, x.publicId, 15_000);
+    await bid(b, x.publicId, 16_000);
+    await setSwitch(admin.id, "follows", false, null);
+    await end(x.id);
+    await sendOutbox(null);
+    const mine = await db.select().from(outbox).where(eq(outbox.chatId, a.id));
+    expect(mine.filter((m) => /:auction/.test(m.dedupeKey!))).toMatchObject([{ status: "sent" }]);
+  });
+});
+
 describe("who sees what", () => {
   it("keeps other shops, staff without the right and strangers out", async () => {
     const x = await start({ reserveSantim: etb(20_000) });
@@ -459,10 +545,12 @@ describe("who sees what", () => {
     await bid(a, x.publicId, 15_000, 15_200);
     await expect(deleteAccount(a.id)).rejects.toMatchObject({ status: 409 });
     await bid(b, x.publicId, 16_000);
+    // Passed, but still bound: leaving would bring the price down for the one who leads.
+    await expect(deleteAccount(a.id)).rejects.toMatchObject({ status: 409 });
+    await end(x.id);
     await deleteAccount(a.id);
     expect(await db.select().from(bidLimits)).toHaveLength(0);
-    expect(await row(x.id)).toMatchObject({ leaderId: b.id });
-    expect((await auctionView(x.publicId, c)).lastBids).toHaveLength(1);
+    expect(await row(x.id)).toMatchObject({ status: "won", winnerId: b.id });
   });
 
   it("posts in the channel, follows the price at most once a minute, and shows the end", async () => {

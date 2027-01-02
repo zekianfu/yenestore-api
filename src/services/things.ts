@@ -411,6 +411,9 @@ export async function updateThing(user: User, publicId: string, raw: ThingInput)
         far ||
         fields.name !== t.name ||
         fields.description !== t.description ||
+        // Both are shown to everyone, and the area is typed freely.
+        fields.area !== t.area ||
+        fields.condition !== t.condition ||
         fields.category !== t.category;
       const ok = t.ok && !look;
       let status: ThingStatus = t.status;
@@ -734,6 +737,8 @@ export async function thingPage(viewer: Pick<User, "id">, publicId: string) {
   return { ...(await thingView(t)), own };
 }
 
+const withoutNumbersIn = (x: Both): Both => both(withoutNumbers(x.en), withoutNumbers(x.am));
+
 /** For the website: no name, and no phone number even if one was typed into the words. */
 export async function webThing(publicId: string) {
   const t = await shownThing(publicId);
@@ -747,7 +752,7 @@ export async function webThing(publicId: string) {
     talks: t.talks,
     condition: t.condition,
     kind: kindLabel(t.category),
-    area: areaLabel(t.area),
+    area: withoutNumbersIn(areaLabel(t.area)),
     photos: urlsOf(photos),
     photoKey: photos?.[0]?.key ?? null,
   };
@@ -1195,6 +1200,48 @@ export async function declineThing(
   });
 }
 
+/**
+ * The team didn't accept the seller's ID: everything they have on sale or sent goes off with it, and
+ * a fee they paid goes back (id-check.ts). Says whether there is money to send.
+ */
+export async function declineAllOf(tx: Tx, staffId: number, sellerId: number, note: string) {
+  const off = await tx
+    .update(things)
+    .set({
+      status: "declined",
+      ok: false,
+      extra: false,
+      note,
+      decidedBy: staffId,
+      decidedAt: sql`now()`,
+      updatedAt: sql`now()`,
+    })
+    .where(and(eq(things.sellerId, sellerId), inArray(things.status, ["waiting", "live"])))
+    .returning({ id: things.id });
+  let back = false;
+  for (const { id } of off) {
+    const fee = await tx
+      .update(payments)
+      .set({ status: "to_refund", note, updatedAt: sql`now()` })
+      .where(
+        sql`${payments.id} = (select max(id) from payments where thing_id = ${id} and status = 'confirmed')`,
+      )
+      .returning({ id: payments.id });
+    back ||= fee.length > 0;
+    await flagsDone(tx, id, staffId, "acted");
+    await tx
+      .update(reports)
+      .set({
+        status: "closed",
+        outcome: "Taken off: ID not accepted.",
+        closedBy: staffId,
+        closedAt: sql`now()`,
+      })
+      .where(and(eq(reports.thingId, id), eq(reports.status, "open")));
+  }
+  return back;
+}
+
 // ── Timed work ───────────────────────────────────────────────
 
 /** Compares new photos, asks "still for sale?" and ends what is over. Safe to repeat anywhere. */
@@ -1298,6 +1345,7 @@ export async function forgetThings(tx: Tx, userId: number): Promise<string[]> {
       name: "(removed)",
       phone: null,
       description: null,
+      area: "",
       note: null,
       searchText: "",
       showPhone: false,

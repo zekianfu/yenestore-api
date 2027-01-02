@@ -15,6 +15,7 @@ import {
 } from "drizzle-orm";
 import { db, type Tx } from "../db";
 import {
+  auctions,
   ads,
   auditLog,
   categories,
@@ -520,6 +521,24 @@ export async function deleteProduct(shopId: ShopId, actorId: number, publicId: s
         409,
         "conflict",
         "This item has a paid top place on Deals day. Take it out of the day first.",
+      );
+    const [auction] = await tx
+      .select({ id: auctions.id })
+      .from(auctions)
+      .where(
+        inShop(
+          auctions.shopId,
+          shopId,
+          eq(auctions.productId, p.id),
+          inArray(auctions.status, ["paying", "open", "checking", "won", "lapsed"]),
+        ),
+      )
+      .limit(1);
+    if (auction)
+      throw new ApiError(
+        409,
+        "conflict",
+        "This item has an auction that isn't finished. You can delete it once the auction is over.",
       );
     await leaveDeals(tx, shopId, actorId, "The shop deleted the item.", p.id);
     await tx

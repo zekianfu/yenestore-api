@@ -21,7 +21,7 @@ import { ApiError } from "../lib/errors";
 import { planAllows } from "./billing";
 import { kindOf } from "./kinds";
 import { productCards } from "./marketplace";
-import { MAX_WHOLESALE_QTY, priceLines, shopsWith } from "./prices";
+import { MAX_WHOLESALE_QTY, priceLines, shopsWith, stepsAt } from "./prices";
 import type { Shop } from "./shops";
 import { mediaUrl } from "./storage";
 import { isOn, requireOn } from "./switches";
@@ -318,9 +318,7 @@ export async function wholesaleList(opts: { type?: string; before?: number }) {
         {
           ...c,
           // From how many pieces, and what one then costs at the least.
-          steps: w.steps
-            .filter((s) => s.offSantim < low)
-            .map((s) => ({ qty: s.qty, unitSantim: low - s.offSantim })),
+          steps: stepsAt(w.steps, low).map((s) => ({ qty: s.qty, unitSantim: low - s.offSantim })),
         },
       ];
     }),

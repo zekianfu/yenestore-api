@@ -21,6 +21,7 @@ import { addBan, toDecide } from "./bans";
 import { setBilling } from "./billing";
 import { coveredBy, depositFor, walletOf } from "./deposit-wallet";
 import { clearSwitchCache } from "./switches";
+import { pauseShop } from "./manage-pause";
 import type { User } from "./users";
 
 const uploaded = new Set<string>();
@@ -170,15 +171,24 @@ describe("paying the deposit", () => {
     expect(await told(a)).toContain("You can now bid up to 30,000 ETB");
   });
 
-  it("refuses the same number twice, someone else's photo, a third waiting one, and odd amounts", async () => {
+  it("refuses the same number twice, someone else's photo, a sixth waiting one, and odd amounts", async () => {
     expect((await send(a, 100, { reference: "SAME123" })).status).toBe(201);
     expect((await send(b, 100, { reference: "same 123" })).status).toBe(409);
     expect((await send(a, 100, { receiptKey: personReceipt(b) })).status).toBe(422);
     expect((await send(a, 5)).status).toBe(422);
     expect((await send(a, 10.5)).status).toBe(422);
     expect((await send(a, 100, { method: "bank" })).status).toBe(422);
-    expect((await send(a, 100)).status).toBe(201);
+    for (let i = 0; i < 4; i++) expect((await send(a, 100)).status).toBe(201);
     expect((await send(a, 100)).status).toBe(409);
+  });
+
+  it("writes money down that was sent while auctions were switched off, and says they can't bid", async () => {
+    await db.execute(sql`update feature_switches set enabled = false where key = 'auctions'`);
+    clearSwitchCache();
+    await pay(a, 300);
+    expect(await has(a)).toEqual({ balance: 300, inUse: 0, free: 300 });
+    expect(await told(a)).toContain("You can't bid right now");
+    expect((await call(a, "POST", "/deposit/back")).status).toBe(200);
   });
 
   it("gives nothing for money that wasn't found or is sent back, and staff can't check their own", async () => {
@@ -450,7 +460,8 @@ describe("sending it back", () => {
       days: 5,
     });
     await expect(deleteAccount(a.id)).rejects.toMatchObject({ status: 409 });
-    expect((await send(a, 100)).status).toBe(403);
+    // Sent by then: it is written down all the same, and comes back with the rest.
+    await pay(a, 100);
     expect((await call(a, "POST", "/deposit/back")).status).toBe(200);
     await expect(deleteAccount(a.id)).rejects.toMatchObject({ status: 409 });
     const [r] = await db.select().from(depositReturns);
@@ -551,10 +562,48 @@ describe("who can host", () => {
     ).toBe(200);
   });
 
-  it("refuses an old price, a receipt of another shop, and paying when it is free by now", async () => {
-    expect((await host({ fee: fee() })).status).toBe(409);
+  it("keeps a record of a fee sent as the badge came: the auction is free and the money goes back", async () => {
+    const r = await host({ fee: fee() });
+    expect(r.status).toBe(201);
+    expect((await row(r.body.number)).status).toBe("open");
+    expect(await db.select().from(payments)).toMatchObject([{ kind: "hosting", status: "to_refund" }]);
+    expect(await told(owner)).toContain("We will send your fee back");
+    expect(await told(checker)).toContain("Fee to send back");
+  });
+
+  it("writes down a fee sent at the old price, for the team to decide", async () => {
     await unverified();
-    expect((await host({ fee: fee({ amountSantim: etb(100) }) })).status).toBe(409);
+    await setAuctionRules(admin.id, { hostFeeSantim: etb(300) });
+    const r = await host({ fee: fee() });
+    expect(r.status).toBe(201);
+    expect((await row(r.body.number)).status).toBe("paying");
+    expect(await db.select().from(payments)).toMatchObject([{ amountSantim: etb(200), status: "waiting" }]);
+    expect(await told(checker)).toContain("The fee is 300 ETB now");
+  });
+
+  it("looks at an auction before the shop pays for it, and keeps nothing of that", async () => {
+    await unverified();
+    const check = (over: object = {}) =>
+      call(owner, "POST", "/manage/bole-mobile/auctions/check", input(over));
+    expect((await check()).status).toBe(200);
+    expect(await db.select().from(auctions)).toHaveLength(0);
+    expect(await stockOf(s.variants[0]!)).toEqual({ onHand: 5, held: 0 });
+    expect((await check({ reserveSantim: etb(100) })).status).toBe(422);
+    await host({ fee: fee() });
+    expect((await check()).status).toBe(409);
+    expect((await call(a, "POST", "/manage/bole-mobile/auctions/check", input())).status).toBe(403);
+  });
+
+  it("keeps the shop from pausing during an auction it paid for, also before the first bid", async () => {
+    await unverified();
+    await host({ fee: fee() });
+    const [p] = await db.select().from(payments);
+    await call(checker, "POST", `/admin/payments/${p!.id}/confirm`);
+    await expect(pauseShop(s.shopId, owner.id, null)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("refuses a receipt of another shop and the same number twice", async () => {
+    await unverified();
     expect((await host({ fee: fee({ receiptKey: `b/999/${crypto.randomUUID()}.jpg` }) })).status).toBe(422);
     expect(await db.select().from(payments)).toHaveLength(0);
     expect(await stockOf(s.variants[0]!)).toEqual({ onHand: 5, held: 0 });

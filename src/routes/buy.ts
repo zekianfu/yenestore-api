@@ -56,7 +56,7 @@ buy.post("/cart", async (c) => {
             lines: z
               .array(z.object({ variantId: positiveInt, qty: z.number().int().min(1).max(1000) }))
               .min(1)
-              .max(20),
+              .max(50),
           }),
         )
         .max(20),

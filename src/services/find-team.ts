@@ -75,7 +75,7 @@ export async function ownerSearches(shopId: ShopId) {
     db.execute<{ words: string; opened: number }>(sql`
       select w.words, sum(w.opened)::int as opened from shop_search_words w
       where w.shop_id = ${shopId} and w.day >= ${since}::date
-        and (select sum(d.searches) from search_days d where d.words = w.words and d.day >= ${since}::date) >= ${ENOUGH}
+        and (select max(d.searches) from search_days d where d.words = w.words and d.day >= ${since}::date) >= ${ENOUGH}
         and not exists (select 1 from platform_settings ps where ps.key = ${HIDDEN_KEY} and ps.value ? w.words)
       group by w.words order by opened desc, w.words limit 8`),
   ]);

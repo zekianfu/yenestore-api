@@ -10,7 +10,7 @@
  */
 import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { db, type Conn, type Tx } from "../db";
-import { auditLog, idChecks, things, users, type IdKind, type IdStatus } from "../db/schema";
+import { auditLog, idChecks, users, type IdKind, type IdStatus } from "../db/schema";
 import { env } from "../env";
 import { ApiError } from "../lib/errors";
 import { both } from "../lib/say";
@@ -22,6 +22,7 @@ import { shortName } from "./reviews";
 import { createPersonUpload, deletePapers, paperExists, personKeyOk, readPaper } from "./storage";
 import type { ImageType } from "./storage";
 import { requireOn } from "./switches";
+import { declineAllOf } from "./things";
 import type { User } from "./users";
 
 /** An approved photo goes this long after the person last had something for sale. */
@@ -212,24 +213,23 @@ export async function decideId(
         ...(decision === "approve" ? {} : { photoKey: null }),
       })
       .where(eq(idChecks.userId, userId));
-    if (decision === "decline")
-      await tx
-        .update(things)
-        .set({ status: "declined", ok: false, note, decidedBy: staffId, decidedAt: sql`now()` })
-        .where(and(eq(things.sellerId, userId), sql`${things.status} in ('waiting', 'live')`));
+    const refund = decision === "decline" && (await declineAllOf(tx, staffId, userId, note!));
     await tx.insert(auditLog).values({
       actorUserId: staffId,
       action: `platform.id_${decision}`,
       target: `user:${userId}`,
-      data: { kind: row.kind, note },
+      data: { kind: row.kind, note, ...(refund ? { refund } : {}) },
     });
-    await tell(tx, row, decision, note);
+    await tell(tx, row, decision, note, refund);
     return decision === "approve" ? null : row.photoKey;
   });
   if (gone) await deletePapers([gone]);
 }
 
-async function tell(tx: Tx, row: Row, decision: IdDecision, note: string | null) {
+async function tell(tx: Tx, row: Row, decision: IdDecision, note: string | null, refund: boolean) {
+  const money = refund
+    ? both("\n\nWe will send your fee back to you.", "\n\nየከፈሉትን ክፍያ መልሰን እንልክልዎታለን።")
+    : both("", "");
   await queueMessage(tx, {
     chatId: row.userId,
     dedupeKey: `id${row.userId}:${decision}:${row.sentAt.getTime()}`,
@@ -242,8 +242,8 @@ async function tell(tx: Tx, row: Row, decision: IdDecision, note: string | null)
               `የመታወቂያዎ ሌላ ፎቶ ያስፈልገናል።\n\nምክንያት፦ ${note}\n\nየመጀመሪያው ፎቶ ተሰርዟል።`,
             )
           : both(
-              `We couldn't accept your ID, so you can't sell without a shop for now.\n\nWhy: ${note}\n\nThe photo was removed. You can send another ID after ${ID_WAIT_DAYS} days.`,
-              `መታወቂያዎን መቀበል አልቻልንም፤ ስለዚህ ለጊዜው ያለ ሱቅ መሸጥ አይችሉም።\n\nምክንያት፦ ${note}\n\nፎቶው ተሰርዟል። ከ${ID_WAIT_DAYS} ቀን በኋላ ሌላ መታወቂያ መላክ ይችላሉ።`,
+              `We couldn't accept your ID, so you can't sell without a shop for now.\n\nWhy: ${note}\n\nThe photo was removed. You can send another ID after ${ID_WAIT_DAYS} days.${money.en}`,
+              `መታወቂያዎን መቀበል አልቻልንም፤ ስለዚህ ለጊዜው ያለ ሱቅ መሸጥ አይችሉም።\n\nምክንያት፦ ${note}\n\nፎቶው ተሰርዟል። ከ${ID_WAIT_DAYS} ቀን በኋላ ሌላ መታወቂያ መላክ ይችላሉ።${money.am}`,
             ),
     buttons: [[{ text: both("Open", "ክፈት"), url: sellLink(env.TELEGRAM_BOT_USERNAME) }]],
   });

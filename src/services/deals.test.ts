@@ -302,12 +302,14 @@ describe("top places", () => {
     // It is checked on the Payments page with the others.
     const list = (await call(reviewer, "GET", "/admin/payments?status=waiting")).body;
     expect(JSON.stringify(list)).toContain('"kind":"deal"');
+    // First the item, then its top place: money isn't taken for something that may be refused.
+    await expect(confirmPayment(pay!.id, reviewer.id)).rejects.toMatchObject({ status: 409 });
+    for (const i of [a, b]) await decide(reviewer, i.id);
     const twice = await Promise.allSettled([
       confirmPayment(pay!.id, reviewer.id),
       confirmPayment(pay!.id, admin.id),
     ]);
     expect(twice.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    for (const i of [a, b]) await decide(reviewer, i.id);
     await start(id);
     const page = (await call(buyer, "GET", "/market/deals")).body;
     expect(page.items).toHaveLength(2);

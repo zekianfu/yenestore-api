@@ -21,7 +21,8 @@ import { both } from "../lib/say";
 import { orderLink } from "../lib/start-param";
 import { DELETED_NAME, sinceForgotten } from "./account";
 import { queueMessage } from "./queue";
-import { mediaUrl, objectExists, personKeyOk } from "./storage";
+import { createPersonUpload, mediaUrl, objectExists, personKeyOk, type ImageType } from "./storage";
+import type { User } from "./users";
 import { isOn, requireOn } from "./switches";
 
 /** A delivered order may be reviewed for this long. */
@@ -155,6 +156,33 @@ export async function reviewForOrder(orderId: number) {
         hidden: r.hiddenAt !== null,
       }
     : null;
+}
+
+export async function createReviewUpload(
+  user: Pick<User, "id">,
+  shopId: ShopId,
+  orderPublicId: string,
+  contentType: ImageType,
+) {
+  const [o] = await db
+    .select()
+    .from(orders)
+    .where(
+      inShop(
+        orders.shopId,
+        shopId,
+        and(eq(orders.publicId, orderPublicId), eq(orders.buyerId, user.id), sinceForgotten(user.id)),
+      ),
+    );
+  if (!o) throw new ApiError(404, "not_found", "Order not found.");
+  const [had] = await db.select({ id: reviews.id }).from(reviews).where(eq(reviews.orderId, o.id));
+  if (!canReview(o, !!had))
+    throw new ApiError(
+      409,
+      "conflict",
+      "You can review an order once it's delivered or you say you got it, for 90 days.",
+    );
+  return createPersonUpload(user.id, "review", contentType);
 }
 
 export async function createReview(

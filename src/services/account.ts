@@ -153,7 +153,7 @@ export async function deleteAccount(userId: number): Promise<void> {
       throw new ApiError(
         409,
         "conflict",
-        "You have the highest bid in an auction, or won one. You can delete your account once that is finished.",
+        "You have a bid in an auction that is still running, or won one. You can delete your account once that is finished.",
       );
     if (await hasDeposit(userId, tx))
       throw new ApiError(

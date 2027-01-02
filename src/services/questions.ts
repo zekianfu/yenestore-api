@@ -262,6 +262,8 @@ async function write(tx: Tx, t: Thread, side: Side, user: User, body: string, s:
         throw new ApiError(409, "conflict", "You blocked this buyer. Take the block away first.");
       throw err;
     }
+  // Nobody's shop: whoever writes must not be blocked by Yene Store.
+  else await assertNotBlocked(tx, null, user);
   if (t.sellerId && side === "seller") await requireNotBanned(user, "sell", tx);
   const last = await tx
     .select({ side: questionMessages.side })
@@ -289,14 +291,15 @@ async function write(tx: Tx, t: Thread, side: Side, user: User, body: string, s:
   const [shop] = t.shopId
     ? await tx.select({ name: shops.name }).from(shops).where(eq(shops.id, t.shopId))
     : [];
-  const from = side === "seller" && shop ? shop.name : reviewerName(user.firstName, user.lastName);
+  // Names are typed by people too: none of them may become a link in the bot's message.
+  const from = unlinked(side === "seller" && shop ? shop.name : reviewerName(user.firstName, user.lastName));
   const to =
     side === "seller"
       ? [t.buyerId]
       : t.shopId
         ? await alertRecipients(trustedShopId(t.shopId), tx)
         : [t.sellerId!];
-  const name = s?.name ?? "";
+  const name = unlinked(s?.name ?? "");
   const text = both(
     `${side === "buyer" ? `${from} asks about` : `${from} answered about`} "${name}":\n\n${unlinked(body)}\n\nAnswer in the app, or reply to this message.\n${replyMark(t.id)}`,
     `${side === "buyer" ? `${from} ስለ «${name}» ይጠይቃል፦` : `${from} ስለ «${name}» መልሷል፦`}\n\n${unlinked(body)}\n\nበመተግበሪያው ይመልሱ፤ ወይም ለዚህ መልእክት ምላሽ (reply) ይስጡ።\n${replyMark(t.id)}`,

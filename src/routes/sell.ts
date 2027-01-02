@@ -51,9 +51,9 @@ import {
   stopThread,
 } from "../services/questions";
 import { reportThing, reportThread } from "../services/reports";
-import { itemReviews } from "../services/reviews";
+import { createReviewUpload, itemReviews } from "../services/reviews";
 import { requireMember, resolveShop, resolveVisibleShop } from "../services/shops";
-import { createPersonUpload, IMAGE_TYPES, type ImageType } from "../services/storage";
+import { IMAGE_TYPES, type ImageType } from "../services/storage";
 import {
   adminThing,
   adminThings,
@@ -258,9 +258,9 @@ sell.get("/shops/:code/products/:publicId/talk", async (c) => {
 sell.post("/shops/:code/orders/:publicId/review-photo", async (c) => {
   const user = c.get("user");
   await photoLimit(user.id);
-  await resolveShop(code(c));
+  const { shopId } = await resolveShop(code(c));
   const input = await body(c, z.object({ contentType }));
-  return c.json(await createPersonUpload(user.id, "review", input.contentType));
+  return c.json(await createReviewUpload(user, shopId, orderId(c), input.contentType));
 });
 
 // ── Problem with my order ────────────────────────────────────

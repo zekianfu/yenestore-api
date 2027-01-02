@@ -16,7 +16,8 @@ export const isNumber = (s: string) => /^\d+(?:\.\d+)?$/.test(s);
 /** Lower case, one way to write each letter, and the small signs people type made into words. */
 export function cleanText(input: string): string {
   return (
-    normalizeSearch(input)
+    // Neither half an emoji nor a zero byte can be written down, and one would stop all the others.
+    normalizeSearch(input.replace(/\p{Cc}|\p{Surrogate}/gu, " "))
       // Accents (café → cafe) and the Amharic marks for a doubled letter.
       .normalize("NFD")
       .replace(/[\u0300-\u036f\u135d-\u135f]/g, "")

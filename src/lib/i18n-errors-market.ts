@@ -23,8 +23,6 @@ export const MARKET_AM: Record<string, string> = {
   // Prices
   "Discount codes don't work on items with a special price.": "የቅናሽ ኮዶች ልዩ ዋጋ ባላቸው ዕቃዎች ላይ አይሠሩም።",
   // Auctions and buy together
-  "You have the highest bid in an auction, or won one. You can delete your account once that is finished.":
-    "በጨረታ ከፍተኛውን ዋጋ ሰጥተዋል ወይም አሸንፈዋል። ያ ካለቀ በኋላ መለያዎን መሰረዝ ይችላሉ።",
   "This auction wasn't found.": "ይህ ጨረታ አልተገኘም።",
   "Open your shop first.": "መጀመሪያ ሱቅዎን ይክፈቱ።",
   "Auctions come with a bigger plan.": "ጨረታ ከፍ ባለ ዕቅድ ውስጥ ይገኛል።",
@@ -62,8 +60,6 @@ export const MARKET_AM: Record<string, string> = {
   "You're already in a group for this item.": "ለዚህ ዕቃ አስቀድመው በቡድን ውስጥ ነዎት።",
   "The group is full, so your order is on its way.": "ቡድኑ ሞልቷል፤ ትዕዛዝዎ በሂደት ላይ ነው።",
   "This group is over.": "ይህ ቡድን አብቅቷል።",
-  "People are bidding in your auction. Wait until it ends, or stop it first.":
-    "በጨረታዎ ላይ ሰዎች ዋጋ እየሰጡ ነው። እስኪያበቃ ይጠብቁ ወይም መጀመሪያ ያቁሙት።",
   "People are waiting in a group to buy together. Wait until it ends, or stop it first.":
     "ሰዎች አብረው ለመግዛት በቡድን እየጠበቁ ነው። እስኪያበቃ ይጠብቁ ወይም መጀመሪያ ያቁሙት።",
   // Saved items
@@ -119,6 +115,18 @@ export const MARKET_AM: Record<string, string> = {
   "The start can't change any more: shops have sent items.": "መጀመሪያው ከእንግዲህ ሊቀየር አይችልም፦ ሱቆች ዕቃዎችን ልከዋል።",
   "Shops have sent items, so the smallest discount can only go down.":
     "ሱቆች ዕቃዎችን ልከዋል፤ ስለዚህ ትንሹ ቅናሽ ሊቀንስ ብቻ ነው የሚችለው።",
+  "The fee changed. Check it and send again.": "ክፍያው ተቀይሯል። አይተው እንደገና ይላኩ።",
+  "Shops have sent items, so the end can only come earlier.": "ሱቆች ዕቃዎችን ልከዋል፤ ስለዚህ መጨረሻው ሊቀደም ብቻ ነው የሚችለው።",
+  "Decide about the item first, then confirm this payment.": "መጀመሪያ ስለ ዕቃው ይወስኑ፤ ከዚያ ይህን ክፍያ ያረጋግጡ።",
+  "You can't write to people right now. Please contact Yene Store.":
+    "አሁን ለሰዎች መጻፍ አይችሉም። እባክዎ የኔ ስቶርን ያነጋግሩ።",
+  "This item has an auction that isn't finished. You can delete it once the auction is over.":
+    "ይህ ዕቃ ያላለቀ ጨረታ አለው። ጨረታው ካለቀ በኋላ መሰረዝ ይችላሉ።",
+  "Your auction is still running. Wait until it ends, or stop it first.":
+    "ጨረታዎ አሁንም እየሄደ ነው። እስኪያልቅ ይጠብቁ ወይም መጀመሪያ ያቁሙት።",
+  "You have a bid in an auction that is still running, or won one. You can delete your account once that is finished.":
+    "ገና ባላለቀ ጨረታ ዋጋ ሰጥተዋል ወይም አሸንፈዋል። ያ ካለቀ በኋላ መለያዎን መሰረዝ ይችላሉ።",
+  "Some payments are already waiting to be checked. Please wait for them.": "የሚረጋገጡ ክፍያዎች አሉዎት። እባክዎ ይጠብቁ።",
   "More top places than that are already taken.": "ከዚያ በላይ የላይ ቦታዎች አስቀድመው ተይዘዋል።",
   "Write a short reason for the shops.": "ለሱቆቹ አጭር ምክንያት ይጻፉ።",
   "Write a short reason for the shop.": "ለሱቁ አጭር ምክንያት ይጻፉ።",
@@ -144,7 +152,6 @@ export const MARKET_AM: Record<string, string> = {
   "You have all your things on sale already. Mark one as sold first.":
     "መሸጥ የሚችሉት ሁሉ አሁን ለሽያጭ ቀርቧል። መጀመሪያ አንዱን «ተሽጧል» ይበሉ።",
   "One more thing costs a fee.": "አንድ ተጨማሪ ዕቃ ለመሸጥ ክፍያ አለው።",
-  "The fee changed. Check it and send again.": "ክፍያው ተቀይሯል። አይተው እንደገና ይላኩ።",
   "This thing wasn't found.": "ይህ ዕቃ አልተገኘም።",
   "This is already sold.": "ይህ አስቀድሞ ተሽጧል።",
   "This isn't for sale any more.": "ይህ ከአሁን በኋላ አይሸጥም።",
@@ -187,7 +194,6 @@ export const MARKET_AM: Record<string, string> = {
   "We are already sending your money back. Please wait for it.": "ገንዘብዎን እየመለስን ነው። እባክዎ ይጠብቁ።",
   "Nothing of your deposit is free right now.": "አሁን ከመያዣዎ ነፃ የሆነ ገንዘብ የለም።",
   "A deposit is from ETB 10 to ETB 1,000,000.": "መያዣ ከ10 ብር እስከ 1,000,000 ብር ነው።",
-  "You don't have to pay any more. Open the page again.": "ከእንግዲህ መክፈል አያስፈልግዎትም። ገጹን እንደገና ይክፈቱ።",
   "Use whole birr.": "ሙሉ ብር ያስገቡ።",
   "The lowest price can't be under the first price.": "ዝቅተኛው ዋጋ ከመነሻ ዋጋው በታች መሆን አይችልም።",
   "The buy now price must be above the others.": "«አሁን ይግዙ» ዋጋው ከሌሎቹ በላይ መሆን አለበት።",

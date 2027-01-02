@@ -411,6 +411,10 @@ export async function applyBans(): Promise<number> {
   let done = 0;
   for (const ban of todo) {
     try {
+      // A bid or a place that passed the check just before this ban holds the person's row: wait for
+      // it, so it is taken out below like the others.
+      for (const id of await bannedAccounts(ban))
+        await db.transaction((tx) => tx.execute(sql`select 1 from users where id = ${id} for no key update`));
       for (const effect of EFFECTS) await effect(ban);
       await db
         .update(bans)
@@ -452,6 +456,8 @@ export async function addStrike(
     depositSantim?: number;
   },
 ) {
+  // First, as a phone change does: in the other order the two could wait for each other.
+  if (s.counts) await lockBans(tx);
   const [user] = await tx.select({ phone: users.phone }).from(users).where(eq(users.id, s.userId));
   const [row] = await tx
     .insert(strikes)
@@ -562,6 +568,7 @@ export const FLAGS = [
   "jump", // One bid far above the one before.
   "same_pair", // The same two people bid each other up in several auctions.
   "late_cancel", // The shop stopped an auction shortly before its end.
+  "sale_cancelled", // The shop cancelled the winner's order, or never confirmed it.
   "own_link", // Bought through a link of someone who shares the buyer's number or address.
   "link_ring", // Most of what a sharer earned comes from very few buyers.
   "low_price", // Far below what the same kind of thing costs.

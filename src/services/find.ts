@@ -13,6 +13,7 @@ import { products, shops, type shops as shopsTable } from "../db/schema";
 import type { ShopId } from "../db/scope";
 import type { Both } from "../lib/say";
 import { cleanText, formsOf, lexeme, tokensOf } from "../lib/find-text";
+import { cutText } from "../lib/text";
 import {
   bedsLabel,
   brandLabel,
@@ -266,7 +267,7 @@ export function partsOf(r: Reading, c: Chosen, strict = false): Part[] {
   }
   for (const [group, list] of read) {
     if (pair && (group === "colour" || group === "size")) continue;
-    if (group === "sale") parts.push({ group, cond: sql`ps.sale_pct > 0` });
+    if (group === "sale") parts.push({ group, cond: ON_SALE });
     else
       parts.push({
         group,
@@ -280,11 +281,11 @@ export function partsOf(r: Reading, c: Chosen, strict = false): Part[] {
     parts.push({
       group: "price",
       cond: and(
-        max === null ? undefined : sql`ps.price_min <= ${max}::bigint`,
+        max === null ? undefined : sql`${PRICE_NOW} <= ${max}::bigint`,
         min === null ? undefined : sql`ps.price_max >= ${min}::bigint`,
       )!,
     });
-  if (c.sale && !read.has("sale")) parts.push({ group: "sale", cond: sql`ps.sale_pct > 0` });
+  if (c.sale && !read.has("sale")) parts.push({ group: "sale", cond: ON_SALE });
   if (c.rated) parts.push({ group: "rated", cond: RATED });
   if (c.verified) parts.push({ group: "verified", cond: sql`s.verified_at is not null` });
   if (c.stock) parts.push({ group: "stock", cond: sql`ps.in_stock` });
@@ -293,6 +294,21 @@ export function partsOf(r: Reading, c: Chosen, strict = false): Part[] {
 /** Parts that come from the words themselves, not from a filter that could be left out. */
 const OWN_WORDS = /^(?:word:|words$|parts$)/;
 const RATED = sql.raw("(s.rating_count > 0 and s.rating_total >= 4 * s.rating_count)");
+
+/**
+ * What the cheapest version costs now: on a running Deals day, the deal's price (services/prices.ts
+ * liveDeals has the same rule). Whether a day runs is asked once for the whole search.
+ */
+const PRICE_NOW = sql.raw(`(case when (select exists (select 1 from deal_days where cancelled_at is null
+      and starts_at <= now() and ends_at > now())
+      and not exists (select 1 from feature_switches where key = 'deals' and not enabled))
+  then least(ps.price_min, (select min(dp.price_santim) from deal_items di
+    join deal_days dd on dd.id = di.deal_id and dd.cancelled_at is null and dd.starts_at <= now() and dd.ends_at > now()
+    join deal_prices dp on dp.deal_item_id = di.id
+    join variants v on v.id = dp.variant_id and v.active and dp.price_santim < v.price_santim
+    where di.product_id = ps.product_id and di.status = 'approved'))
+  else ps.price_min end)`);
+const ON_SALE = sql`(ps.sale_pct > 0 or ${PRICE_NOW} < ps.price_min)`;
 
 const inScope = (scope: Scope) =>
   scope.shopId === null
@@ -375,8 +391,8 @@ export async function idsOf(
 ): Promise<number[]> {
   if (sort !== "best") {
     const order = {
-      up: sql`ps.price_min asc, ps.product_id desc`,
-      down: sql`ps.price_min desc, ps.product_id desc`,
+      up: sql`${PRICE_NOW} asc, ps.product_id desc`,
+      down: sql`${PRICE_NOW} desc, ps.product_id desc`,
       new: sql`ps.published_at desc nulls last, ps.product_id desc`,
     }[sort];
     const rows = await db.execute<{ id: number }>(sql`
@@ -722,7 +738,7 @@ export async function find(input: FindInput) {
   const sort: Sort = input.sort ?? (r.cheapest ? "up" : "best");
   const ids = total ? await idsOf(r, chosen, parts, scope, sort, (page - 1) * PAGE, PAGE) : [];
   const first = page === 1;
-  const words = cleanText(r.text).slice(0, 60);
+  const words = cutText(cleanText(r.text), 60);
 
   const [cards, chips, shopRows, near, ad, others] = await Promise.all([
     cardsOf(ids, scope),
@@ -889,7 +905,7 @@ export async function findFilters(input: Pick<FindInput, "q" | "chosen" | "exact
     : sql`'{}'::text[]`;
   const rows = await db.execute<{ k: string; key: string | null; n: string; extra: string | null }>(sql`
     with hits as materialized (
-      select ps.product_id as id, ps.tags, ps.price_min, ps.price_max, ps.sale_pct > 0 as sale, ps.in_stock as stock,
+      select ps.product_id as id, ps.tags, ${PRICE_NOW} as price_min, ps.price_max, ${ON_SALE} as sale, ps.in_stock as stock,
         ps.brand, s.verified_at is not null as verified, ${RATED} as rated, ${failed} as failed
       from ${FROM} where ${where(always, scope)}),
     near as (select * from hits where cardinality(failed) <= 1)

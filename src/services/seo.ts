@@ -8,7 +8,7 @@
  */
 import { and, asc, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { db } from "../db";
-import { auditLog, productPhotos, products, shopCodes, shops, variants } from "../db/schema";
+import { auditLog, productPhotos, products, shopCodes, shops, type Step, variants } from "../db/schema";
 import { trustedShopId, type ShopId } from "../db/scope";
 import { ApiError } from "../lib/errors";
 import { adsShowing, homeBanners, listingAds } from "./ads";
@@ -16,6 +16,7 @@ import { dayNow, dealCards } from "./deals";
 import { getProduct, listProducts } from "./catalogue";
 import { allKinds, kindOf } from "./kinds";
 import { bestCards, productCards } from "./marketplace";
+import { stepsAt } from "./prices";
 import { ratingOf } from "./reviews";
 import { mediaUrl } from "./storage";
 import { isOn } from "./switches";
@@ -84,8 +85,13 @@ export async function webItem(shop: WebShop, publicId: string) {
     const p = await getProduct(shop.id, publicId, shop.type);
     // Sold from so many pieces only: the price is the one for that many.
     const w = p.wholesale;
-    const off = w?.only ? w.steps[0]!.offSantim : 0;
-    const prices = p.variants.map((v) => v.priceSantim - off);
+    // Money off counts from the normal price, never from a deal's: the cheaper of the two is paid.
+    const at = (v: (typeof p.variants)[number], step?: Step) =>
+      step && stepsAt([step], v.normalSantim).length
+        ? Math.min(v.priceSantim, v.normalSantim - step.offSantim)
+        : v.priceSantim;
+    const first = w?.only ? w.steps[0]! : undefined;
+    const prices = p.variants.map((v) => at(v, first));
     const cheapest = p.variants.reduce((a, b) => (b.priceSantim < a.priceSantim ? b : a));
     // "Storage: 128 GB · 256 GB": each choice once, in the shop's order.
     const choices = p.optionNames
@@ -105,10 +111,13 @@ export async function webItem(shop: WebShop, publicId: string) {
       priceUnit: p.priceUnit,
       low: Math.min(...prices),
       high: Math.max(...prices),
-      was: off ? null : cheapest.wasPriceSantim,
+      was: first ? null : cheapest.wasPriceSantim,
       dealEndsAt: p.dealEndsAt,
-      steps: (w?.steps ?? []).map((x) => ({ qty: x.qty, priceSantim: cheapest.priceSantim - x.offSantim })),
-      atLeast: w?.only ? w.steps[0]!.qty : null,
+      steps: stepsAt(w?.steps ?? [], cheapest.normalSantim).map((x) => ({
+        qty: x.qty,
+        priceSantim: at(cheapest, x),
+      })),
+      atLeast: first?.qty ?? null,
       inStock: p.variants.some((v) => v.inStock),
       choices,
       facts,
@@ -363,17 +372,7 @@ export const SITEMAP_PAGE = 20_000;
 const onSale = sql`exists (select 1 from ${variants} v
   where v.shop_id = ${products.shopId} and v.product_id = ${products.id} and v.active)`;
 /** Codes whose address is one of our own pages (/about, /health, ...): never listed as a shop. */
-const OWN_PAGES = [
-  "about",
-  "apply",
-  "deals",
-  "health",
-  "products",
-  "search",
-  "shops",
-  "telegram",
-  "thing",
-];
+const OWN_PAGES = ["about", "apply", "deals", "health", "products", "search", "shops", "telegram", "thing"];
 const listedOpen = and(
   eq(shops.status, "open"),
   eq(shops.searchListed, true),

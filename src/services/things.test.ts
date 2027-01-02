@@ -323,14 +323,17 @@ describe("selling", () => {
     });
   });
 
-  it("goes back to the team for new words, photos or a far price, and not for the rest", async () => {
+  it("goes back to the team for new words, area, photos or a far price, and not for the rest", async () => {
     await giveId(seller);
     const id = await onSale(seller);
     const same = await phone(seller, { photos: [await key(id)] });
     const end = (await row(id)).endsAt!;
+    expect(await updateThing(seller, id, { ...same, priceSantim: 2_200_000 })).toEqual({ checking: false });
+    // The area is words that buyers read too.
     expect(await updateThing(seller, id, { ...same, priceSantim: 2_200_000, area: "Piassa" })).toEqual({
-      checking: false,
+      checking: true,
     });
+    await approve(id);
     // Small steps add up against the approved price.
     expect(await updateThing(seller, id, { ...same, priceSantim: 1_900_000 })).toEqual({ checking: true });
     expect((await listThings({})).things).toHaveLength(0);

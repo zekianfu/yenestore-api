@@ -59,6 +59,8 @@ const isBroadcast = (key: string | null | undefined) => !!key && key.startsWith(
 const BROADCAST_PER_BATCH = 5;
 /** Messages to a shop's followers ("f<shop>:<user>:<day>") and to many people ("many:…") have their own lane. */
 const isFollow = (key: string | null | undefined) => !!key && /^(f[0-9]+|many):/.test(key);
+/** They only share the slow lane: what someone bid on is their own business, followed or not. */
+const isForFollowers = (key: string | null | undefined) => isFollow(key) && /^f[0-9]+:(?!auction)/.test(key!);
 /** At most this many follower messages go in one batch, after every order alert waiting. */
 const FOLLOW_PER_BATCH = 20;
 
@@ -148,16 +150,16 @@ export async function sendOutbox(api: Api | null, limit = 20): Promise<number> {
   const reports = claimed.filter((r) => r.method === "sendReport");
   await release(reports.slice(1).map((r) => r.id));
   // "Following shops" switched off: messages to followers already queued are not sent either.
-  const stopFollow = claimed.some((r) => isFollow(r.dedupeKey)) && !(await isOn("follows"));
+  const stopFollow = claimed.some((r) => isForFollowers(r.dedupeKey)) && !(await isOn("follows"));
   if (stopFollow) {
-    const ids = claimed.filter((r) => isFollow(r.dedupeKey)).map((r) => r.id);
+    const ids = claimed.filter((r) => isForFollowers(r.dedupeKey)).map((r) => r.id);
     await db
       .update(outbox)
       .set({ status: "dead", lockedUntil: null, lastError: "following shops is switched off" })
       .where(inArray(outbox.id, ids));
   }
   const rows = [
-    ...claimed.filter((r) => r.method !== "sendReport" && !(stopFollow && isFollow(r.dedupeKey))),
+    ...claimed.filter((r) => r.method !== "sendReport" && !(stopFollow && isForFollowers(r.dedupeKey))),
     ...reports.slice(0, 1),
   ];
   const lastSentTo = new Map<number, number>();

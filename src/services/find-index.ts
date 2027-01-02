@@ -10,6 +10,7 @@ import { sql } from "drizzle-orm";
 import { db } from "../db";
 import { log } from "../lib/logger";
 import { cleanText, formsOf, isAmharic, isNumber, lexeme, tokensOf } from "../lib/find-text";
+import { cutText } from "../lib/text";
 import {
   AREAS,
   BRANDS,
@@ -214,7 +215,7 @@ export function rowOf(p: Source) {
   const written = (facts.brand || facts.make || "").trim();
   const writtenKey = written ? (firstBrand(written) ?? brandKey(written)) : "";
   const brand = writtenKey || inName || "";
-  const brandName = brand ? (BRANDS.get(brand)?.label ?? written).slice(0, 40) : null;
+  const brandName = brand ? cutText(BRANDS.get(brand)?.label ?? written, 40) : null;
   if (brand) tags.add(`brand:${brand}`);
 
   const guess = guessCategory({
@@ -350,7 +351,7 @@ export function rowOf(p: Source) {
     shop_id: p.shop_id,
     doc: doc.toString(),
     words: [...words],
-    name: cleanText(p.name).slice(0, 160),
+    name: cutText(cleanText(p.name), 160),
     category,
     brand: brandName,
     tags: [...tags],
@@ -420,7 +421,16 @@ export async function indexProducts(ids: readonly number[]): Promise<number> {
         log.error("search: a product could not be read", { id: p.id, err: String(err) });
       }
     }
-    await write(rows);
+    try {
+      await write(rows);
+    } catch (err) {
+      if (rows.length < 2) throw err;
+      // One odd row must not keep the others out: one by one, so only that one is missing.
+      for (const row of rows)
+        await write([row]).catch((e: unknown) =>
+          log.error("search: a product could not be written", { id: row.product_id, err: String(e) }),
+        );
+    }
     const shown = new Set(rows.map((r) => r.product_id));
     const gone = some.filter((id) => !shown.has(id));
     if (gone.length) await db.execute(sql`delete from product_search where product_id in ${idList(gone)}`);

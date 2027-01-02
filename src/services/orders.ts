@@ -13,6 +13,7 @@ import {
   variantStock,
   users,
   variants,
+  auctions,
 } from "../db/schema";
 import { inShop, type ShopId } from "../db/scope";
 import { isUniqueViolation } from "../lib/db-errors";
@@ -23,7 +24,7 @@ import { maskPhone } from "../lib/text";
 import { keepOrderCosts, moneySettings } from "./money";
 import { deliveryFee } from "./manage-delivery";
 import { postBehindOrder } from "./channels";
-import { addStrike } from "./bans";
+import { addFlag, addStrike } from "./bans";
 import { heldFor } from "./deposit-wallet";
 import { noteEarnings } from "./earn";
 import { useDiscount } from "./discounts";
@@ -579,16 +580,31 @@ export async function placeOrder(
   }
 }
 
-export async function assertNotBlocked(tx: Tx | typeof db, shopId: ShopId, buyer: User) {
+/** `shopId` null: only whether Yene Store itself blocked them. */
+export async function assertNotBlocked(tx: Tx | typeof db, shopId: ShopId | null, buyer: User) {
   const who = buyer.phone
     ? or(eq(buyerBlocks.userId, buyer.id), eq(buyerBlocks.phone, buyer.phone))
     : eq(buyerBlocks.userId, buyer.id);
   const [block] = await tx
     .select({ id: buyerBlocks.id })
     .from(buyerBlocks)
-    .where(and(or(eq(buyerBlocks.shopId, shopId), isNull(buyerBlocks.shopId)), who))
+    .where(
+      and(
+        shopId === null
+          ? isNull(buyerBlocks.shopId)
+          : or(eq(buyerBlocks.shopId, shopId), isNull(buyerBlocks.shopId)),
+        who,
+      ),
+    )
     .limit(1);
-  if (block) throw new ApiError(403, "blocked", "You can't order from this shop. Please contact the shop.");
+  if (block)
+    throw new ApiError(
+      403,
+      "blocked",
+      shopId === null
+        ? "You can't write to people right now. Please contact Yene Store."
+        : "You can't order from this shop. Please contact the shop.",
+    );
 }
 
 // ── Changing an order's status ───────────────────────────────
@@ -803,6 +819,21 @@ export async function changeStatus(
           depositSantim:
             order.source === "auction" ? await heldFor(tx, order.buyerId, `order:${order.id}`) : 0,
         });
+      // The shop's own doing, or it never answered: the team sees it, as when it stops an auction.
+      else if (order.source === "auction") {
+        const [a] = await tx
+          .select({ id: auctions.id, price: auctions.winSantim })
+          .from(auctions)
+          .where(inShop(auctions.shopId, shopId, eq(auctions.orderId, order.id)));
+        if (a)
+          await addFlag(tx, {
+            area: "auction",
+            kind: "sale_cancelled",
+            about: `auction:${a.id}`,
+            shopId,
+            data: { price: a.price, never: actor.kind === "system" },
+          });
+      }
     }
     return updated!;
   });
@@ -1076,6 +1107,7 @@ async function itemsOf(shopId: ShopId, orderIds: number[]) {
 
 function itemView(i: ItemRow) {
   return {
+    variantId: i.variantId,
     productName: i.productName,
     options: i.options,
     unitPriceSantim: i.unitPriceSantim,

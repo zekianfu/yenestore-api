@@ -188,6 +188,9 @@ export async function saveDay(actorId: number, id: number | null, raw: DayInput)
       // Items were checked against the smaller discount: a bigger one would make them wrong.
       if (d.minPercent > old.minPercent && sent!.n > 0)
         throw invalid("Shops have sent items, so the smallest discount can only go down.", "minPercent");
+      // A shop agreed to its deal price until this moment, and can't leave once the day has begun.
+      if (d.endsAt.getTime() > old.endsAt.getTime() && sent!.n > 0)
+        throw invalid("Shops have sent items, so the end can only come earlier.", "endsAt");
       const [tops] = await tx.execute<{ n: number }>(sql`select ${topsOf(old.id)} as n`);
       if (d.topPlaces < Number(tops!.n))
         throw invalid("More top places than that are already taken.", "topPlaces");
@@ -958,6 +961,9 @@ export async function confirmTopPlace(paymentId: number, staffId: number): Promi
         "conflict",
         'This Deals day is over. Reject this payment with "Money received, send it back" on.',
       );
+    // A top place for an item that is never shown would be paid for nothing.
+    if (i!.status === "waiting")
+      throw new ApiError(409, "conflict", "Decide about the item first, then confirm this payment.");
     await tx.update(dealItems).set({ top: true }).where(eq(dealItems.id, i!.id));
     await tx
       .update(payments)
@@ -1175,6 +1181,8 @@ export async function tellStarted(): Promise<number> {
         "See the deals",
       );
       const am = message(`${d.nameAm} ተጀምሯል፦ እስከ ${momentBoth(d.endsAt).am} ዝቅተኛ ዋጋ።`, "ቅናሾቹን ይመልከቱ");
+      // Followers hear about it only while "Following shops" is on. Who asked to be told always does.
+      const follows = await isOn("follows", tx);
       const followers = sql`union select f.user_id from shop_follows f
         where f.discounts and (f.muted_until is null or f.muted_until <= now())
           and f.shop_id in (select i.shop_id from deal_items i where i.deal_id = ${id} and i.status = 'approved')
@@ -1185,7 +1193,7 @@ export async function tellStarted(): Promise<number> {
           ${`many:deal${id}:`} || u.id
         from users u
         where u.can_message and u.unreachable_at is null
-          and u.id in (select r.user_id from deal_reminders r where r.deal_id = ${id} ${d.tell ? followers : sql``})
+          and u.id in (select r.user_id from deal_reminders r where r.deal_id = ${id} ${d.tell && follows ? followers : sql``})
         on conflict (dedupe_key) do nothing returning id`);
       return rows.length;
     });
