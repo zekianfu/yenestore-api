@@ -613,7 +613,7 @@ describe("who can host", () => {
     await back("Buyers can't see this item, so it can't be auctioned.");
     await db.update(products).set({ platformHiddenAt: null });
     await setSwitch(admin.id, "auctions", false, null);
-    await back("Auctions are paused for now. Please try again later.");
+    await back("Auctions are paused for now. Running auctions get back the time they miss.");
     expect(await told(owner)).toContain("This auction can't start");
     expect(await told(checker)).toContain("Check that it arrived, then send it back");
     expect(await stockOf(s.variants[0]!)).toEqual({ onHand: 5, held: 0 });
