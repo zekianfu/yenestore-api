@@ -300,6 +300,18 @@ import {
   saveSheet,
   showItem,
 } from "../services/sheet";
+import {
+  dropSame,
+  easyToFind,
+  hideSearch,
+  ownerSearches,
+  sameAs,
+  sameGroups,
+  saveEasyToFind,
+  saveSame,
+  staffSearches,
+  tellShops,
+} from "../services/find-team";
 import { frontItems, pageEditor, publishPage, resetPage, savePage, shopFront } from "../services/shop-page";
 import {
   confirmPayment,
@@ -1037,6 +1049,32 @@ v1.put("/manage/:code/products/:publicId", async (c) => {
   if (!profit) refuseCosts(input);
   await updateProduct(shop, shopId, user.id, publicId, input);
   return c.json(await manageProduct(shopId, publicId, profit));
+});
+
+// "Easy to find": Yene Store's category, the name in Amharic and other words buyers use (search round).
+v1.get("/manage/:code/products/:publicId/find", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c));
+  return c.json(await easyToFind(shopId, productParam(c)));
+});
+
+v1.put("/manage/:code/products/:publicId/find", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeParam(c), EDITORS);
+  const input = await body(
+    c,
+    z.object({
+      category: z.string().max(24).nullable().optional(),
+      nameAm: z.string().max(120).nullable().optional(),
+      words: z.array(z.string().max(60)).max(30).optional(),
+    }),
+  );
+  return c.json(await saveEasyToFind(shopId, user.id, productParam(c), input));
+});
+
+// What people search for, in numbers (owner and managers; a paid plan, or free when the admin says so).
+v1.get("/manage/:code/searches", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeParam(c), EDITORS);
+  return c.json(await ownerSearches(shopId));
 });
 
 // Delete a product: owner and managers (EDITORS), like editing it. Can't be undone.
@@ -2384,6 +2422,68 @@ v1.put("/admin/switches/:key", async (c) => {
   return c.json(await setSwitch(user.id, key.data, on, note ?? null));
 });
 
+// ── Searches, and words that mean the same (search round) ─────
+// All staff see the numbers; only the super admin changes words or writes to shops.
+
+v1.get("/admin/searches", async (c) => {
+  await requirePlatform(c.get("user").id, ALL_STAFF);
+  return c.json(await staffSearches(c.req.query("show") === "nothing"));
+});
+
+v1.post("/admin/searches/same", async (c) => {
+  const user = c.get("user");
+  await requirePlatform(user.id, ["super_admin"]);
+  const { words, as } = await body(c, z.object({ words: z.string().max(60), as: z.string().max(60) }));
+  return c.json(await sameAs(user.id, words, as));
+});
+
+v1.post("/admin/searches/hidden", async (c) => {
+  const user = c.get("user");
+  await requirePlatform(user.id, ["super_admin"]);
+  const { words, hidden } = await body(c, z.object({ words: z.string().max(60), hidden: z.boolean() }));
+  await hideSearch(user.id, words, hidden);
+  return c.json({ ok: true });
+});
+
+v1.post("/admin/searches/tell", async (c) => {
+  const user = c.get("user");
+  await requirePlatform(user.id, ["super_admin"]);
+  const input = await body(
+    c,
+    z.object({ words: z.string().max(60), category: z.string().max(24), send: z.boolean() }),
+  );
+  return c.json(await tellShops(user.id, input));
+});
+
+v1.get("/admin/same", async (c) => {
+  await requirePlatform(c.get("user").id, ALL_STAFF);
+  return c.json({ groups: await sameGroups((c.req.query("q") ?? "").slice(0, 60)) });
+});
+
+const sameBody = z.object({ words: z.array(z.string().max(60)).max(60) });
+const sameId = (c: Context) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647)
+    throw new ApiError(404, "not_found", "This group is gone.");
+  return id;
+};
+v1.post("/admin/same", async (c) => {
+  const user = c.get("user");
+  await requirePlatform(user.id, ["super_admin"]);
+  return c.json(await saveSame(user.id, null, (await body(c, sameBody)).words), 201);
+});
+v1.put("/admin/same/:id", async (c) => {
+  const user = c.get("user");
+  await requirePlatform(user.id, ["super_admin"]);
+  return c.json(await saveSame(user.id, sameId(c), (await body(c, sameBody)).words));
+});
+v1.delete("/admin/same/:id", async (c) => {
+  const user = c.get("user");
+  await requirePlatform(user.id, ["super_admin"]);
+  await dropSame(user.id, sameId(c));
+  return c.json({ ok: true });
+});
+
 // ── Messages to shop owners, and platform settings (step 3d-4c) ──
 
 v1.get("/admin/messages", async (c) => {
@@ -2526,6 +2626,7 @@ v1.put("/admin/billing", async (c) => {
       graceDays: z.number().int().min(0).max(30).optional(),
       freeFollowerReach: z.number().int().min(1).max(10_000_000).nullable().optional(),
       channelsFree: z.boolean().optional(),
+      searchWordsFree: z.boolean().optional(),
       payTo: z
         .object({
           telebirrNumber: opt(20),
@@ -2551,6 +2652,7 @@ const planBody = z.object({
   hideOtherShops: z.boolean(),
   ownerTools: z.boolean().optional(),
   channelPosts: z.boolean().optional(),
+  searchWords: z.boolean().optional(),
   active: z.boolean(),
   sort: z.number().int().min(0).max(1000),
 });

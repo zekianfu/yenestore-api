@@ -222,6 +222,12 @@ export function clearSearchCounts() {
   seenDay = "";
 }
 
+/** Searches staff hid (rude words, names of people): a list of words in the platform settings. */
+export const HIDDEN_KEY = "find.hidden";
+const HIDDEN = sql`select h.value from platform_settings ps,
+  jsonb_array_elements_text(case when jsonb_typeof(ps.value) = 'array' then ps.value else '[]'::jsonb end) as h(value)
+  where ps.key = ${HIDDEN_KEY}`;
+
 /** Searches, by how often they were made in the last `days` days (today included). */
 export async function topSearches(opts: {
   days: number;
@@ -231,6 +237,10 @@ export async function topSearches(opts: {
   categories?: readonly string[];
   /** Made by at least this many people: fewer could point at someone. */
   atLeast?: number;
+  /** Found at most this many items the last time. */
+  itemsAtMost?: number;
+  /** Also those Yene Store staff hid from owners and from Popular. */
+  withHidden?: boolean;
 }) {
   const since = addisDate(Date.now() - (opts.days - 1) * 86_400_000);
   const rows = await db.execute<{
@@ -247,9 +257,11 @@ export async function topSearches(opts: {
       (array_agg(category order by day desc) filter (where category is not null))[1] as category
     from search_days where day >= ${since}::date
       ${opts.categories ? sql`and category in (select value from jsonb_array_elements_text(${JSON.stringify(opts.categories)}::jsonb))` : sql``}
+      ${opts.withHidden ? sql`` : sql`and words not in (${HIDDEN})`}
     group by words
     having sum(searches) >= ${opts.atLeast ?? 1}
       ${opts.nothing === undefined ? sql`` : opts.nothing ? sql`and (array_agg(items order by day desc))[1] = 0` : sql`and (array_agg(items order by day desc))[1] > 0`}
+      ${opts.itemsAtMost === undefined ? sql`` : sql`and (array_agg(items order by day desc))[1] <= ${opts.itemsAtMost}`}
     order by searches desc, words limit ${opts.limit}`);
   return [...rows];
 }
