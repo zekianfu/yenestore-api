@@ -14,6 +14,8 @@
  * open Yene Store again they start fresh, and orders and reviews from before are not shown as
  * theirs (users.forgotten_at).
  */
+import { forgetMember, owesGroup } from "./groups";
+import { forgetBidder, owesAuction } from "./auctions";
 import { forgetInBans } from "./bans";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../db";
@@ -137,6 +139,20 @@ export async function deleteAccount(userId: number): Promise<void> {
         "A payment of yours is still being checked or paid back. You can delete your account once it is settled.",
       );
 
+    // Others count on the highest bid, and a win is a promise to buy.
+    if (await owesAuction(userId, tx))
+      throw new ApiError(
+        409,
+        "conflict",
+        "You have the highest bid in an auction, or won one. You can delete your account once that is finished.",
+      );
+    if (await owesGroup(userId, tx))
+      throw new ApiError(
+        409,
+        "conflict",
+        "You have an order in progress. You can delete your account once it is finished or cancelled.",
+      );
+
     // Sign-up requests. A decided one stays as a record without anything personal: a declined one
     // keeps the 30-day wait before applying again, an approved one is the closed shop's history,
     // and one with a fee payment is pointed at by that money record. Unpaid drafts are deleted.
@@ -233,13 +249,17 @@ export async function deleteAccount(userId: number): Promise<void> {
     await tx.delete(interestHides).where(eq(interestHides.userId, userId));
 
     await forgetInBans(tx, userId);
+    await forgetBidder(tx, userId);
+    await forgetMember(tx, userId);
 
     const mine = sql`(select id from ${orders} where buyer_id = ${userId})`;
     const joins = sql`(select id from shop_invites where used_by = ${userId})`;
     const asked = sql`(select id from requests where buyer_user_id = ${userId})`;
     const aboutMine = sql`((dedupe_key ~ '^o[0-9]+:' and substring(dedupe_key from '^o([0-9]+):')::int in ${mine})
       or (dedupe_key ~ '^invite[0-9]+:joined:' and substring(dedupe_key from '^invite([0-9]+):')::int in ${joins})
-      or (dedupe_key ~ '^rq[0-9]+:' and substring(dedupe_key from '^rq([0-9]+):')::int in ${asked}))`;
+      or (dedupe_key ~ '^rq[0-9]+:' and substring(dedupe_key from '^rq([0-9]+):')::int in ${asked})
+      or (dedupe_key ~ '^auc[0-9]+:shop:' and substring(dedupe_key from '^auc([0-9]+):')::int in
+        (select id from auctions where winner_id = ${userId})))`;
     // Nothing more goes to them or about their orders (the "rate your order" ask included), and
     // the text of what was already sent is cleared.
     await tx.execute(sql`

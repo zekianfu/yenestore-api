@@ -301,3 +301,244 @@ export const cheatFlags = pgTable(
     check("cheat_flags_status", sql`${t.status} in ('open', 'fine', 'acted')`),
   ],
 );
+
+// ── Auctions ─────────────────────────────────────────────────
+
+/**
+ * One piece of one version, put aside while the auction runs (services/auctions.ts).
+ *
+ * open → (checking) → won → sold, or lapsed when the winner didn't buy, then won again by the next
+ * person or unsold. stopped: by the shop or Yene Store.
+ */
+export const AUCTION_STATUS = ["open", "checking", "won", "sold", "lapsed", "unsold", "stopped"] as const;
+export type AuctionStatus = (typeof AUCTION_STATUS)[number];
+export const auctions = pgTable(
+  "auctions",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    publicId: varchar({ length: 10 }).notNull().unique(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    productId: integer().notNull(),
+    variantId: integer().notNull(),
+    firstSantim: santim().notNull(),
+    stepSantim: santim().notNull(),
+    /** The lowest price the shop sells for. Never sent to buyers. */
+    reserveSantim: santim(),
+    buyNowSantim: santim(),
+    startsAt: ts().notNull(),
+    /** Moves when someone bids in the last minutes. */
+    endsAt: ts().notNull(),
+    status: varchar({ length: 8 }).$type<AuctionStatus>().notNull().default("open"),
+    /** The highest bid now. Null while nobody has bid. */
+    priceSantim: santim(),
+    leaderId: person().references(() => users.id),
+    bids: integer().notNull().default(0),
+    opened: integer().notNull().default(0),
+    winnerId: person().references(() => users.id),
+    winSantim: santim(),
+    /** When the winner must have ordered, or (lapsed) the shop must have decided. */
+    winUntil: ts(),
+    /** How many people it was offered to. Only the first one promised to buy. */
+    offers: smallint().notNull().default(0),
+    /** Something of the shop's or ours stood in the winner's way: then it isn't their fault. */
+    winBlockedAt: ts(),
+    /** Warned the winner that time is running out. */
+    remindedAt: ts(),
+    orderId: integer(),
+    requestId: integer(),
+    stopReason: varchar({ length: 200 }),
+    stoppedBy: varchar({ length: 8 }).$type<"shop" | "platform" | "system">(),
+    /** The team wants to look first: the result waits for them, at most a day. */
+    checkUntil: ts(),
+    createdBy: person()
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "auctions_variant_fk",
+      columns: [t.shopId, t.variantId],
+      foreignColumns: [variants.shopId, variants.id],
+    }),
+    index("auctions_shop_idx").on(t.shopId, t.id),
+    index("auctions_due_idx").on(t.status, t.endsAt),
+    index("auctions_winner_idx").on(t.winnerId),
+    index("auctions_product_idx").on(t.productId),
+    // One auction at a time for a version: two would share its pieces and confuse buyers.
+    uniqueIndex("auctions_one_open")
+      .on(t.variantId)
+      .where(sql`${t.status} in ('open', 'checking', 'won', 'lapsed')`),
+    check(
+      "auctions_status",
+      sql`${t.status} in ('open', 'checking', 'won', 'sold', 'lapsed', 'unsold', 'stopped')`,
+    ),
+    check(
+      "auctions_prices",
+      sql`${t.firstSantim} > 0 and ${t.stepSantim} > 0 and (${t.reserveSantim} is null or ${t.reserveSantim} >= ${t.firstSantim}) and (${t.buyNowSantim} is null or ${t.buyNowSantim} > ${t.firstSantim})`,
+    ),
+    check("auctions_time", sql`${t.endsAt} > ${t.startsAt}`),
+  ],
+);
+
+/** Every bid anyone made, and the ones the app made for them. */
+export const bids = pgTable(
+  "bids",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    auctionId: integer()
+      .notNull()
+      .references(() => auctions.id),
+    userId: person()
+      .notNull()
+      .references(() => users.id),
+    amountSantim: santim().notNull(),
+    /** Made by "Bid for me". */
+    auto: boolean().notNull().default(false),
+    /** Taken out because the person was banned or deleted their account. */
+    removedAt: ts(),
+    /** It was offered to this person and they didn't take it: never offered to them again. */
+    passedAt: ts(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("bids_auction_idx").on(t.auctionId, t.id),
+    index("bids_user_idx").on(t.userId, t.auctionId),
+    check("bids_amount", sql`${t.amountSantim} > 0`),
+  ],
+);
+
+/** "Bid for me": the most a person would pay. Nobody else ever sees it. */
+export const bidLimits = pgTable(
+  "bid_limits",
+  {
+    auctionId: integer()
+      .notNull()
+      .references(() => auctions.id),
+    userId: person()
+      .notNull()
+      .references(() => users.id),
+    maxSantim: santim().notNull(),
+    /** Of two equal limits the earlier one wins. */
+    setAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.auctionId, t.userId] }), index("bid_limits_user_idx").on(t.userId)],
+);
+
+// ── Buy together ─────────────────────────────────────────────
+
+/** What a shop offers to people who buy an item together. */
+export const groupOffers = pgTable(
+  "group_offers",
+  {
+    productId: integer().primaryKey(),
+    shopId: integer().notNull(),
+    offSantim: santim().notNull(),
+    people: smallint().notNull(),
+    hours: smallint().notNull(),
+    /** Give the price when only one person is missing. */
+    near: boolean().notNull().default(false),
+    active: boolean().notNull().default(true),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "group_offers_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    index("group_offers_shop_idx").on(t.shopId),
+    check(
+      "group_offers_rules",
+      sql`${t.offSantim} > 0 and ${t.people} between 2 and 20 and ${t.hours} between 6 and 72`,
+    ),
+  ],
+);
+
+/** A group someone started. Its rules are fixed when it starts. */
+export const groups = pgTable(
+  "groups",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    publicId: varchar({ length: 10 }).notNull().unique(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    productId: integer().notNull(),
+    offSantim: santim().notNull(),
+    people: smallint().notNull(),
+    near: boolean().notNull(),
+    starterId: person()
+      .notNull()
+      .references(() => users.id),
+    status: varchar({ length: 8 }).$type<"open" | "full" | "failed" | "stopped">().notNull().default("open"),
+    endsAt: ts().notNull(),
+    createdAt: createdAt(),
+    closedAt: ts(),
+  },
+  (t) => [
+    foreignKey({
+      name: "groups_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    index("groups_due_idx").on(t.status, t.endsAt),
+    index("groups_product_idx").on(t.productId, t.status),
+    index("groups_shop_idx").on(t.shopId, t.id),
+    index("groups_starter_idx").on(t.starterId),
+    check("groups_status", sql`${t.status} in ('open', 'full', 'failed', 'stopped')`),
+  ],
+);
+
+/**
+ * A person's place. in → (group full) ordering → ordered, or failed when the order couldn't be made;
+ * out: they left, or the group didn't fill. The address is kept only until the place is settled.
+ */
+export const groupMembers = pgTable(
+  "group_members",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    groupId: integer()
+      .notNull()
+      .references(() => groups.id),
+    shopId: integer().notNull(),
+    userId: person()
+      .notNull()
+      .references(() => users.id),
+    phone: varchar({ length: 16 }),
+    variantId: integer().notNull(),
+    unitSantim: santim().notNull(),
+    normalSantim: santim().notNull(),
+    fulfilment: varchar({ length: 8 }).$type<"delivery" | "pickup">().notNull(),
+    zoneId: integer(),
+    address: varchar({ length: 300 }),
+    note: varchar({ length: 500 }),
+    status: varchar({ length: 8 })
+      .$type<"in" | "ordering" | "ordered" | "failed" | "out">()
+      .notNull()
+      .default("in"),
+    orderId: integer(),
+    joinedAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "group_members_variant_fk",
+      columns: [t.shopId, t.variantId],
+      foreignColumns: [variants.shopId, variants.id],
+    }),
+    uniqueIndex("group_members_once")
+      .on(t.groupId, t.userId)
+      .where(sql`${t.status} <> 'out'`),
+    uniqueIndex("group_members_phone_once")
+      .on(t.groupId, t.phone)
+      .where(sql`${t.status} <> 'out'`),
+    index("group_members_user_idx").on(t.userId, t.id),
+    index("group_members_ordering_idx")
+      .on(t.id)
+      .where(sql`${t.status} = 'ordering'`),
+    check("group_members_status", sql`${t.status} in ('in', 'ordering', 'ordered', 'failed', 'out')`),
+  ],
+);

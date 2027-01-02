@@ -1424,7 +1424,9 @@ export const channelPosts = pgTable(
     id: integer().primaryKey().generatedAlwaysAsIdentity(),
     shopId: integer().notNull(),
     channelId: integer().notNull(),
-    kind: varchar({ length: 10 }).$type<"items" | "discounts" | "reopen" | "follow" | "own">().notNull(),
+    kind: varchar({ length: 10 })
+      .$type<"items" | "discounts" | "reopen" | "follow" | "own" | "auction">()
+      .notNull(),
     /** waiting: the owner is asked first · queued: being sent · held: the bot may not post now */
     status: varchar({ length: 8 })
       .$type<"waiting" | "queued" | "held" | "sent" | "skipped" | "failed">()
@@ -1443,6 +1445,10 @@ export const channelPosts = pgTable(
     /** Items the post now says are sold out (product ids), and how often it was changed. */
     soldOut: jsonb().$type<number[]>().notNull().default([]),
     edits: smallint().notNull().default(0),
+    /** An auction's post: which one, what it says now, and when it was last changed. */
+    auctionId: integer(),
+    shown: varchar({ length: 60 }),
+    shownAt: ts(),
     createdBy: bigint({ mode: "number" }),
     createdAt: createdAt(),
     sentAt: ts(),
@@ -1455,7 +1461,10 @@ export const channelPosts = pgTable(
       foreignColumns: [shopChannels.shopId, shopChannels.id],
     }),
     index("channel_posts_channel_idx").on(t.channelId, t.id),
-    check("channel_posts_kind", sql`${t.kind} in ('items', 'discounts', 'reopen', 'follow', 'own')`),
+    check(
+      "channel_posts_kind",
+      sql`${t.kind} in ('items', 'discounts', 'reopen', 'follow', 'own', 'auction')`,
+    ),
     check(
       "channel_posts_status",
       sql`${t.status} in ('waiting', 'queued', 'held', 'sent', 'skipped', 'failed')`,

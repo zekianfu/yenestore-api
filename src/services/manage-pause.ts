@@ -6,6 +6,8 @@ import { env } from "../env";
 import { ApiError } from "../lib/errors";
 import { both } from "../lib/say";
 import { manageLink } from "../lib/start-param";
+import { hasLiveAuction } from "./auctions";
+import { hasLiveGroup } from "./groups";
 import { queueMessage } from "./queue";
 
 /**
@@ -72,6 +74,19 @@ export async function pauseShop(shopId: ShopId, actorId: number, until: string |
         shop.status === "setup"
           ? "This shop isn't open yet, so there is nothing to pause."
           : "This shop is already paused or closed by Yene Store.",
+      );
+    // People count on a running auction or group: the owner stops those first, with a reason.
+    if (!own && (await hasLiveAuction(shopId, tx)))
+      throw new ApiError(
+        409,
+        "conflict",
+        "People are bidding in your auction. Wait until it ends, or stop it first.",
+      );
+    if (!own && (await hasLiveGroup(shopId, tx)))
+      throw new ApiError(
+        409,
+        "conflict",
+        "People are waiting in a group to buy together. Wait until it ends, or stop it first.",
       );
     const [next] = await tx
       .update(shops)

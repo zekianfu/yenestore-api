@@ -13,22 +13,25 @@
  * Posts go through the outbox like every bot message, as the methods channelPost, channelEdit and
  * channelLeave: the words are made at sending, so a price or an item that changed is right.
  */
-import { and, desc, eq, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { GrammyError, HttpError, InputFile, type Api } from "grammy";
 import type { ChatMember } from "grammy/types";
 import { db, type Conn, type Tx } from "../db";
 import {
+  auctions,
   auditLog,
   channelConnects,
   channelPosts,
   discountCodes,
   outbox,
   platformSettings,
+  products,
   shopChannels,
   shopMembers,
   shops,
   type ChannelPostItem,
   users,
+  variants,
 } from "../db/schema";
 import { inShop, trustedShopId, type ShopId } from "../db/scope";
 import { env } from "../env";
@@ -36,8 +39,8 @@ import { ApiError } from "../lib/errors";
 import { randomId } from "../lib/ids";
 import { log } from "../lib/logger";
 import { formatEtb } from "../lib/money";
-import { both, etbAm, type Lang } from "../lib/say";
-import { fromPost, manageChannelsLink, productLink, shopLink } from "../lib/start-param";
+import { both, etbAm, momentBoth, type Lang } from "../lib/say";
+import { auctionLink, fromPost, manageChannelsLink, productLink, shopLink } from "../lib/start-param";
 import { cutText } from "../lib/text";
 import { planAllowsChannels, planEnded, planAllowsTools } from "./billing";
 import { ensureFollowerCode, followGift } from "./discounts";
@@ -733,6 +736,44 @@ export async function postItem(shop: Shop, shopId: ShopId, userId: number, publi
   });
 }
 
+/** An auction, in the channels and groups chosen. Its post then follows the price by itself. */
+export async function postAuction(
+  shop: Shop,
+  shopId: ShopId,
+  userId: number,
+  auctionId: number,
+  ids: number[],
+) {
+  if (ids.length === 0) return;
+  await needed(shopId);
+  await needOpen(shop);
+  await db.transaction(async (tx) => {
+    const channels = await targets(tx, shopId, ids);
+    const [a] = await tx
+      .select({ productId: auctions.productId, status: auctions.status })
+      .from(auctions)
+      .where(inShop(auctions.shopId, shopId, eq(auctions.id, auctionId)));
+    const item = a && (await itemsNow(tx, shopId, [a.productId])).get(a.productId);
+    if (!item?.shown || a?.status !== "open")
+      throw new ApiError(409, "conflict", "Buyers can't see this item, so it can't be posted.");
+    for (const c of channels) {
+      if ((await justMade(tx, c.id, sql`${channelPosts.auctionId} = ${auctionId}`)).length) continue;
+      const [post] = await tx
+        .insert(channelPosts)
+        .values({
+          shopId,
+          channelId: c.id,
+          kind: "auction",
+          items: [snapshot(item)],
+          auctionId,
+          createdBy: userId,
+        })
+        .returning();
+      await queuePost(tx, c.chatId, post!.id);
+    }
+  });
+}
+
 /** The owner's own words, sent to followers too or only here (services/follows.ts). */
 export async function postOwn(
   tx: Tx,
@@ -1019,6 +1060,109 @@ export function wordsOf(
   return { text: `<b>${head}</b>\n${lines.join("\n")}${rest}${by}`, button: w.seeThem };
 }
 
+/** What an auction's post says. `shown` changes exactly when these words do. */
+type LiveAuction = typeof auctions.$inferSelect & { name: string; options: string[] };
+async function auctionOf(id: number): Promise<LiveAuction | undefined> {
+  const [r] = await db
+    .select({ a: auctions, name: products.name, options: variants.options })
+    .from(auctions)
+    .innerJoin(products, eq(products.id, auctions.productId))
+    .innerJoin(variants, eq(variants.id, auctions.variantId))
+    .where(eq(auctions.id, id));
+  return r && { ...r.a, name: r.name, options: r.options };
+}
+const shownOf = (a: Pick<LiveAuction, "status" | "priceSantim" | "winSantim" | "endsAt">) =>
+  a.status === "open"
+    ? `open:${a.priceSantim ?? 0}:${Math.floor(a.endsAt.getTime() / 60_000)}`
+    : `${a.status}:${a.winSantim ?? 0}`;
+
+export function auctionWords(a: LiveAuction, shopName: string, kind: Kind, lang: Lang) {
+  const am = lang === "am";
+  const name = esc(cutText([a.name, ...a.options].join(", "), 120));
+  const money = am ? etbAm : formatEtb;
+  const by = kind === "group" ? `\n${esc(shopName)}` : "";
+  const see = am ? "ጨረታውን ተመልከት" : "See the auction";
+  if (a.status === "open") {
+    const ends = momentBoth(a.endsAt)[am ? "am" : "en"];
+    const top =
+      a.priceSantim === null
+        ? ""
+        : am
+          ? `\nአሁን ከፍተኛው፦ <b>${money(a.priceSantim)}</b>`
+          : `\nHighest bid: <b>${money(a.priceSantim)}</b>`;
+    return {
+      text: am
+        ? `<b>ጨረታ · ${name}</b>\nመነሻ ዋጋ፦ ${money(a.firstSantim)}${top}\nየሚያበቃው፦ ${ends}${by}`
+        : `<b>Auction · ${name}</b>\nFirst price: ${money(a.firstSantim)}${top}\nEnds: ${ends}${by}`,
+      button: am ? "ዋጋ ይስጡ" : "Bid",
+    };
+  }
+  const word =
+    {
+      sold: am ? "ተሸጧል" : "Sold",
+      stopped: am ? "ጨረታው ቆሟል" : "Auction stopped",
+      unsold: am ? "አልተሸጠም" : "Not sold",
+    }[a.status as string] ?? (am ? "ጨረታው አብቅቷል" : "The auction ended");
+  const last =
+    a.winSantim !== null && a.status !== "unsold" && a.status !== "stopped"
+      ? am
+        ? `\nየመጨረሻ ዋጋ፦ ${money(a.winSantim)}`
+        : `\nFinal price: ${money(a.winSantim)}`
+      : "";
+  return { text: `<b>${word} · ${name}</b>${last}${by}`, button: see };
+}
+
+/**
+ * Keeps the posts of auctions right: the newest price at most once a minute for each post (Telegram
+ * limits how often a channel's posts may change), and the end at once.
+ */
+export async function auctionPostTurn(): Promise<void> {
+  if (!(await isOn("channels"))) return;
+  const rows = await db
+    .select({ post: channelPosts, chatId: shopChannels.chatId, a: auctions })
+    .from(channelPosts)
+    .innerJoin(shopChannels, eq(shopChannels.id, channelPosts.channelId))
+    .innerJoin(auctions, eq(auctions.id, channelPosts.auctionId))
+    .where(
+      and(
+        eq(channelPosts.kind, "auction"),
+        eq(channelPosts.status, "sent"),
+        gt(channelPosts.sentAt, sql`now() - make_interval(days => 45)`),
+        eq(shopChannels.canPost, true),
+        isNull(shopChannels.removedAt),
+        or(
+          isNull(channelPosts.shownAt),
+          ne(auctions.status, "open"),
+          sql`${channelPosts.shownAt} < now() - interval '1 minute'`,
+        ),
+        sql`${channelPosts.shown} is distinct from case when ${auctions.status} = 'open'
+          then 'open:' || coalesce(${auctions.priceSantim}, 0) || ':' || floor(extract(epoch from ${auctions.endsAt}) / 60)::bigint
+          else ${auctions.status} || ':' || coalesce(${auctions.winSantim}, 0) end`,
+      ),
+    )
+    .limit(30);
+  for (const { post, chatId, a } of rows) {
+    if (!(await planAllowsChannels(trustedShopId(post.shopId)))) continue;
+    await db.transaction(async (tx) => {
+      const [done] = await tx
+        .update(channelPosts)
+        .set({ shown: shownOf(a), shownAt: sql`now()`, edits: sql`${channelPosts.edits} + 1` })
+        .where(and(eq(channelPosts.id, post.id), eq(channelPosts.edits, post.edits)))
+        .returning({ edits: channelPosts.edits });
+      if (!done) return;
+      await tx
+        .insert(outbox)
+        .values({
+          chatId,
+          method: "channelEdit",
+          payload: { postId: post.id },
+          dedupeKey: `chan:edit${done.edits}:${post.id}`,
+        })
+        .onConflictDoNothing({ target: outbox.dedupeKey });
+    });
+  }
+}
+
 // ── Sending (called by the job runner) ───────────────────────
 
 const LOST =
@@ -1044,8 +1188,9 @@ async function loadPost(id: number) {
 const setPost = (id: number, set: Partial<typeof channelPosts.$inferInsert>) =>
   db.update(channelPosts).set(set).where(eq(channelPosts.id, id));
 
-function buttonUrl(shop: Shop, post: Post): string {
+function buttonUrl(shop: Shop, post: Post, auction?: LiveAuction): string {
   const bot = env.TELEGRAM_BOT_USERNAME;
+  if (auction) return fromPost(auctionLink(bot, auction.publicId), post.id);
   const link =
     post.items.length === 1 ? productLink(bot, shop.code, post.items[0]!.publicId) : shopLink(bot, shop.code);
   return fromPost(link, post.id);
@@ -1103,7 +1248,7 @@ export async function deliverChannel(
   const edit = row.method === "channelEdit";
   if (edit && !((await isOn("channels")) && (await planAllowsChannels(shopId)))) {
     // Forgotten, so the next look sees the difference again once posting is back.
-    await setPost(post.id, { soldOut: [] });
+    await setPost(post.id, { soldOut: [], shown: null });
     throw new ChannelStopped("posting is off for this shop");
   }
   if (edit ? post.status !== "sent" : post.status !== "queued" && post.status !== "failed")
@@ -1142,20 +1287,31 @@ export async function deliverChannel(
     post.items = keep.map(snapshot);
     sold = new Set(keep.filter((i) => i.left <= 0).map((i) => i.productId));
   }
-  const { text, button } = wordsOf(
-    post,
-    sold,
-    shop.name,
-    channel.kind,
-    channel.language,
-    post.kind === "follow" && percent ? `${percent}%` : null,
-  );
-  const url = buttonUrl(shop, post);
+  const auction = post.auctionId ? await auctionOf(post.auctionId) : undefined;
+  if (auction) {
+    sold = new Set();
+    if (!edit && (auction.status !== "open" || auction.endsAt.getTime() <= Date.now())) {
+      await setPost(post.id, { status: "skipped" });
+      throw new ChannelStopped("the auction is over");
+    }
+  }
+  const { text, button } = auction
+    ? auctionWords(auction, shop.name, channel.kind, channel.language)
+    : wordsOf(
+        post,
+        sold,
+        shop.name,
+        channel.kind,
+        channel.language,
+        post.kind === "follow" && percent ? `${percent}%` : null,
+      );
+  const url = buttonUrl(shop, post, auction);
   const other = {
     parse_mode: "HTML" as const,
     reply_markup: { inline_keyboard: [[{ text: button, url }]] },
   };
-  const photo = await photoOf(shop, post, items, sold);
+  // Only the words of an auction's post ever change.
+  const photo = auction && edit ? null : await photoOf(shop, post, items, sold);
   if (!edit && api) await setPost(post.id, { sentAt: new Date() });
   let messageId: number | null = null;
   try {
@@ -1192,6 +1348,7 @@ export async function deliverChannel(
       hasPhoto,
       items: post.items,
       soldOut: [...sold],
+      ...(auction ? { shown: shownOf(auction), shownAt: new Date() } : {}),
     });
   } catch (err) {
     if (!edit) {
@@ -1295,6 +1452,19 @@ async function change(
 // ── What people do after a tap ───────────────────────────────
 
 /** Someone opened the shop from a post's button. Never stops them from getting in. */
+export async function noteAuctionVisit(
+  userId: number,
+  auctionPublicId: string,
+  postId: number,
+): Promise<void> {
+  const [a] = await db
+    .select({ code: shops.code })
+    .from(auctions)
+    .innerJoin(shops, eq(shops.id, auctions.shopId))
+    .where(eq(auctions.publicId, auctionPublicId));
+  if (a) await noteVisit(userId, a.code, postId);
+}
+
 export async function noteVisit(userId: number, code: string, postId: number): Promise<void> {
   try {
     await db.execute(sql`

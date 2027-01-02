@@ -4,11 +4,19 @@
  * because each step takes its rows under a lock and is safe to repeat.
  */
 import { log } from "../lib/logger";
+import { auctionSweep, cleanAuctions } from "../services/auctions";
 import { applyBans, cleanBans } from "../services/bans";
+import { auctionPostTurn } from "../services/channels";
+import { groupSweep } from "../services/groups";
 
 type Step = { name: string; run: (stop: () => boolean) => Promise<unknown> };
 
-const STEPS: Step[] = [{ name: "bans", run: () => applyBans() }];
+const STEPS: Step[] = [
+  { name: "bans", run: () => applyBans() },
+  { name: "auctions", run: () => auctionSweep() },
+  { name: "auction posts", run: () => auctionPostTurn() },
+  { name: "groups", run: () => groupSweep() },
+];
 
 export async function marketSweep(stop: () => boolean = () => false): Promise<void> {
   for (const step of STEPS) {
@@ -24,4 +32,5 @@ export async function marketSweep(stop: () => boolean = () => false): Promise<vo
 /** Once an hour, with the other housekeeping (cleanup.ts). */
 export async function cleanMarket(): Promise<void> {
   await cleanBans();
+  await cleanAuctions();
 }

@@ -17,9 +17,11 @@ import {
   setBanRules,
   toDecide,
 } from "../services/bans";
+import { auctionRoutes } from "./auctions";
 import { body, idParam, positiveInt } from "./helpers";
 
 export const market = new Hono<AuthEnv>();
+market.route("/", auctionRoutes);
 
 // ── Bans ─────────────────────────────────────────────────────
 

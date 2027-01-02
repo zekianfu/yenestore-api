@@ -1,0 +1,41 @@
+import { sql } from "drizzle-orm";
+import { describe, expect, it } from "vitest";
+import { db } from "../db";
+
+/**
+ * Every table that points at a person, and what happens to it. A new one fails this test until
+ * someone has decided what happens to it when that person deletes their account (account.ts).
+ */
+const DECIDED: Record<string, string> = {
+  "auctions.leader_id": "deletion is refused while leading",
+  "auctions.winner_id": "deletion is refused until settled; afterwards the name reads Deleted user",
+  "auctions.created_by": "a record of the shop",
+  "bans.user_id": "kept without the phone once the ban is over (forgetInBans)",
+  "bans.created_by": "a record of staff",
+  "bans.lifted_by": "a record of staff",
+  "bid_limits.user_id": "deleted (forgetBidder)",
+  "bids.user_id": "taken out of running auctions; afterwards the name reads Deleted user",
+  "cheat_flags.user_id": "a record of the team",
+  "cheat_flags.decided_by": "a record of staff",
+  "deal_reminders.user_id": "deleted",
+  "group_members.user_id": "leaves open groups; address and phone are cleared when a place is settled",
+  "groups.starter_id": "the name reads Deleted user",
+  "strikes.user_id": "kept without the phone once it no longer counts (forgetInBans)",
+  "strikes.decided_by": "a record of staff",
+};
+
+/** Decided before this round, in account.ts. */
+const BEFORE =
+  `ads.created_by ads.decided_by applications.decided_by applications.user_id broadcasts.sent_by buyer_blocks.user_id computer_logins.user_id deal_days.created_by deal_items.decided_by deal_items.sent_by feature_switches.updated_by interest_events.user_id interest_hides.user_id item_alerts.user_id orders.buyer_id payments.decided_by payments.submitted_by platform_invites.created_by platform_invites.used_by platform_settings.updated_by platform_staff.user_id reports.closed_by reports.reporter_id requests.buyer_user_id reviews.buyer_id reviews.hidden_by reviews.replied_by shop_follows.user_id shop_invites.created_by shop_invites.used_by shop_members.user_id shop_posts.author_id verify_requests.decided_by verify_requests.requested_by`.split(
+    /\s+/,
+  );
+
+describe("deleting an account", () => {
+  it("has a decision for every column that points at a person", async () => {
+    const rows = await db.execute<{ col: string }>(sql`
+      select c.conrelid::regclass::text || '.' || a.attname as col
+      from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any (c.conkey)
+      where c.contype = 'f' and c.confrelid = 'users'::regclass`);
+    expect(rows.map((r) => r.col).filter((c) => !DECIDED[c] && !BEFORE.includes(c))).toEqual([]);
+  });
+});

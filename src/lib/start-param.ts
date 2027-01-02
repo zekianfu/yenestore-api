@@ -20,6 +20,9 @@
  *   admin_s<16 characters>  a link to join Yene Store's own staff
  *   apply | admin | join_<16 characters>
  *   pc_<32 characters>       signing in on a computer, from the code on its screen (2 Jan)
+ *   auctions | auction_<10 characters>  the auctions page, or one auction (2 Jan); _c12 as above
+ *   group_<10 characters>    people buying an item together (2 Jan)
+ *   manage_bole-mobile_auctions | _x12 | _groups  the shop's auctions, one of them, its buy together
  *   alerts | alerts_12      the buyer's item alerts, or one of them (from an alert message)
  *
  * `_` separates the parts; shop codes never contain it. Opening a link grants nothing by
@@ -44,8 +47,14 @@ export type Entry =
         | "day"
         | "messages"
         | "page"
-        | "channels";
+        | "channels"
+        | "auctions"
+        | "groups";
+      auctionId?: number;
     }
+  | { kind: "auctions" }
+  | { kind: "auction"; id: string; post?: number }
+  | { kind: "group"; id: string }
   | { kind: "apply" }
   | { kind: "admin"; requestId?: number; paymentId?: number; adId?: number }
   | { kind: "staffJoin"; token: string }
@@ -80,6 +89,11 @@ const RESERVED = new Set([
   "about",
   "products",
   "shops",
+  // First words of our own links (2 Jan).
+  "auction",
+  "auctions",
+  "group",
+  "groups",
 ]);
 
 export function isValidShopCode(code: string): boolean {
@@ -100,6 +114,7 @@ export function parseStartParam(raw: string | undefined): Entry {
   if (raw === "admin") return { kind: "admin" };
   if (raw === "manage") return { kind: "manage" };
   if (raw === "alerts") return { kind: "alerts" };
+  if (raw === "auctions") return { kind: "auctions" };
 
   const parts = raw.split("_");
   if (parts[0] === "admin") {
@@ -115,6 +130,17 @@ export function parseStartParam(raw: string | undefined): Entry {
   if (parts[0] === "alerts") {
     const m = parts.length === 2 ? /^([1-9]\d{0,8})$/.exec(parts[1]!) : null;
     return m ? { kind: "alerts", alertId: Number(m[1]) } : { kind: "unknown" };
+  }
+  if (parts[0] === "auction" && parts.length === 3) {
+    const c = /^c([1-9]\d{0,8})$/.exec(parts[2]!);
+    return c && /^[A-Za-z0-9]{10}$/.test(parts[1]!)
+      ? { kind: "auction", id: parts[1]!, post: Number(c[1]) }
+      : { kind: "unknown" };
+  }
+  if (parts[0] === "auction" || parts[0] === "group") {
+    return parts.length === 2 && /^[A-Za-z0-9]{10}$/.test(parts[1]!)
+      ? { kind: parts[0], id: parts[1]! }
+      : { kind: "unknown" };
   }
   if (parts[0] === "pc") {
     return parts.length === 2 && /^[0-9a-f]{32}$/.test(parts[1]!)
@@ -140,6 +166,10 @@ export function parseStartParam(raw: string | undefined): Entry {
     if (parts[2] === "channels") return { kind: "manage", code, page: "channels" };
     if (parts[2] === "day") return { kind: "manage", code, page: "day" };
     if (parts[2] === "messages") return { kind: "manage", code, page: "messages" };
+    if (parts[2] === "auctions") return { kind: "manage", code, page: "auctions" };
+    if (parts[2] === "groups") return { kind: "manage", code, page: "groups" };
+    const x = /^x([1-9]\d{0,8})$/.exec(parts[2]!);
+    if (x) return { kind: "manage", code, auctionId: Number(x[1]) };
     const m = /^o([1-9]\d{0,8})$/.exec(parts[2]!);
     return m ? { kind: "manage", code, orderNumber: Number(m[1]) } : { kind: "unknown" };
   }
@@ -233,6 +263,18 @@ export function joinLink(bot: string, token: string): string {
 }
 export function manageOrderLink(bot: string, code: string, orderNumber: number): string {
   return `https://t.me/${bot}?startapp=manage_${code}_o${orderNumber}`;
+}
+export function auctionLink(bot: string, auctionPublicId: string): string {
+  return `https://t.me/${bot}?startapp=auction_${auctionPublicId}`;
+}
+export function groupLink(bot: string, groupPublicId: string): string {
+  return `https://t.me/${bot}?startapp=group_${groupPublicId}`;
+}
+export function manageAuctionLink(bot: string, code: string, auctionId: number): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_x${auctionId}`;
+}
+export function manageGroupsLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_groups`;
 }
 export function alertsLink(bot: string, alertId?: number): string {
   return `https://t.me/${bot}?startapp=alerts${alertId ? `_${alertId}` : ""}`;

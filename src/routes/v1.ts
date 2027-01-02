@@ -21,6 +21,7 @@ import {
   disconnect,
   listChannels,
   listPosts,
+  noteAuctionVisit,
   noteVisit,
   postFollow,
   postItem,
@@ -393,6 +394,7 @@ v1.post("/session", async (c) => {
   // From a button in the shop's own channel: counted for the owner (services/channels.ts).
   if ((entry.kind === "shop" || entry.kind === "product") && entry.post)
     await noteVisit(user.id, entry.code, entry.post);
+  else if (entry.kind === "auction" && entry.post) await noteAuctionVisit(user.id, entry.id, entry.post);
   return c.json({
     token,
     expiresAt,

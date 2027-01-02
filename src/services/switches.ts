@@ -7,7 +7,7 @@
  * sent can still be reviewed, open shops stay open, people already on a team stay.
  */
 import { desc, eq, inArray, sql } from "drizzle-orm";
-import { db, type Conn } from "../db";
+import { db, type Conn, type Tx } from "../db";
 import { ads, auditLog, featureSwitches, payments, platformSettings, users } from "../db/schema";
 import { ApiError } from "../lib/errors";
 
@@ -229,6 +229,34 @@ async function adsVisibilityChanged(tx: Conn, wasShowing: boolean, showing: bool
 }
 
 /** Turns a feature on or off, with an optional note, and records who did it. */
+/** Work with a clock (auctions, groups) gets back the time its switch was off. Called inside the change. */
+type Back = (tx: Tx, secondsOff: number) => Promise<void>;
+const backHooks: Array<{ key: SwitchKey; run: Back }> = [];
+export const onSwitchedBack = (key: SwitchKey, run: Back) => backHooks.push({ key, run });
+
+async function clockChanged(tx: Tx, key: SwitchKey, wasOn: boolean, on: boolean) {
+  const hooks = backHooks.filter((h) => h.key === key);
+  if (!hooks.length || wasOn === on) return;
+  const setting = `off_since:${key}`;
+  if (!on) {
+    await tx
+      .insert(platformSettings)
+      .values({ key: setting, value: sql`to_jsonb(clock_timestamp())` })
+      .onConflictDoNothing({ target: platformSettings.key });
+    return;
+  }
+  const [row] = await tx
+    .delete(platformSettings)
+    .where(eq(platformSettings.key, setting))
+    .returning({
+      seconds:
+        sql<number>`extract(epoch from clock_timestamp() - (${platformSettings.value} #>> '{}')::timestamptz)`.mapWith(
+          Number,
+        ),
+    });
+  if (row && row.seconds > 0) for (const h of hooks) await h.run(tx, Math.ceil(row.seconds));
+}
+
 export async function setSwitch(actorId: number, key: SwitchKey, on: boolean, note: string | null) {
   const clean = (note ?? "").replace(/\s+/g, " ").trim().slice(0, 300) || null;
   await db.transaction(async (tx) => {
@@ -253,6 +281,7 @@ export async function setSwitch(actorId: number, key: SwitchKey, on: boolean, no
         set: { enabled: on, note: clean, updatedBy: actorId, updatedAt: new Date() },
       });
     if (adsView) await adsVisibilityChanged(tx, showingBefore, await adsVisible(tx));
+    await clockChanged(tx, key, wasOn, on);
     // Pressing the same position twice changes nothing worth recording.
     if (wasOn !== on || (before?.note ?? null) !== clean) {
       await tx.insert(auditLog).values({

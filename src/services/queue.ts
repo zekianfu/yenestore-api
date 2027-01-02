@@ -16,6 +16,8 @@ export interface OutgoingMessage {
   buttons?: Array<Array<{ text: Say; callback_data: string } | { text: Say; url: string }>>;
   /** Same key twice → queued once. */
   dedupeKey?: string;
+  /** No sound: for news that can wait until morning. */
+  silent?: boolean;
 }
 
 /** Each person's bot language (lib/say.ts): Amharic if they chose it, otherwise English. */
@@ -54,6 +56,7 @@ export async function queueMessage(conn: Conn, msg: OutgoingMessage): Promise<vo
       payload: {
         text,
         link_preview_options: { is_disabled: true },
+        ...(msg.silent ? { disable_notification: true } : {}),
         ...(buttons ? { reply_markup: { inline_keyboard: buttons } } : {}),
       },
       dedupeKey: msg.dedupeKey ?? null,
