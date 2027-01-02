@@ -102,6 +102,13 @@ describe("numbers that are not the price", () => {
     ["Baby clothes 0-6 months\n600 birr", "Baby clothes 0-6 months", 600],
     ["Milk 1L 120 birr", "Milk 1L", 120],
     ["Smart watch\nPrice: 2,800 birr (fixed)\nTel 0944556677, 011 551 2233", "Smart watch", 2800],
+    // What is paid besides the item (review of 2 January 2027).
+    ["Shoes\nPrice: 3200\n150 birr for delivery", "Shoes", 3200],
+    ["ጫማ\nዋጋ 3200\nለክልል 200 ብር", "ጫማ", 3200],
+    ["ጫማ\nዋጋ፦ 4,500\nአዲስ አበባ ውስጥ በ150 ብር እናደርሳለን", "ጫማ", 4500],
+    ["Shoes\n💵 2800\nTransport fee 200 ETB", "Shoes", 2800],
+    ["Laptop\nPrice: 45000\nFree bag worth 1500 birr", "Laptop", 45_000],
+    ["Samsung tablet, code 10234, 9,500 birr", "Samsung tablet, code 10234", 9500],
     // The old price is never today's.
     ["Was 4,000 birr, now 3,200 birr\nSummer dress", "Summer dress", 3200],
     ["Ladies bag\nOld price 2,500 birr\nNew price 1,900 birr", "Ladies bag", 1900],
@@ -122,6 +129,12 @@ describe("no price it can be sure of", () => {
     ["from 500 birr\nT-shirts", true],
     ["ቲሸርት ከ500 ብር ጀምሮ", true],
     ["2 for 500 birr\nSocks", true],
+    // Two amounts, and nothing says which is the item's.
+    ["Shoes\nዋጋ 3200\nማስያዣ 200 ብር", true],
+    ["Laptop\nPrice: 45000\nmouse pad 1500 birr", true],
+    ["Shoes\nPrice: 3200\nDiscount 200 birr", true],
+    ["Shoes\nPrice 12,00 birr", true],
+    ["Handbag small 900, big 1,300 birr", true],
     ["Shoes $35", false],
     ["Gold ring, call for the price", false],
     ["Nike shoes 41", false],

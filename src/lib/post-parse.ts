@@ -160,19 +160,26 @@ const BIRR = String.raw`(?:birrs?|brr|br|etb|ብር|ብሩ)(?![\p{L}])|\/=`;
 const BIRR_BEFORE = /(?:^|[^\p{L}])(?:etb|birr|br|ብር)\s*[:.=፦]?\s*$/iu;
 const LABEL_BEFORE =
   /(?:(?:^|[^\p{L}])(?:price|prices|cost|costs|only|for|now|wag?a)|ዋጋ|ዋጋው|ዋጋቸው|በ|አሁን|በቅናሽ|[💵💰💲🏷💴🤑]\uFE0F?)\s*(?:[:፦፡=\-–—>.]|only|is|now|just|ብቻ|👉|➡️?)*\s*$/iu;
+/** Said only of a price: "for 6" and "now" can be about something else. */
+const PRICE_WORD =
+  /(?:(?:^|[^\p{L}])(?:price|prices|cost|costs|wag?a)|ዋጋ|ዋጋው|ዋጋቸው|[💵💰💲🏷💴🤑]\uFE0F?)\s*(?:[:፦፡=\-–—>.]|only|is|now|just|ብቻ|አሁን|👉|➡️?)*\s*$/iu;
+/** "Code 10234", "No. 512": never money. */
+const CODE_BEFORE =
+  /(?:(?:^|[^\p{L}])(?:code|no|nr|number|model|ref|art|id|item|series)|ኮድ|#)\s*[.:፦#-]*\s*$/iu;
 const TIMES = String.raw`(?:k(?![\p{L}])|ሺህ?|million(?![\p{L}])|m(?![\p{L}²])|ሚሊ[ዮየ]ን)`;
 /** What stands after a number that is not money. */
 const UNIT =
   /^\s*(?:%|"|”|″|°|×|x\s?\d|[-–]?\s?(?:gb|tb|mb|ghz|hz|mah|mp|inch|inches|cm|mm|meters?|metres?|km|kg|gram|grams|gm|g|ml|liters?|litres?|lit|l|watts?|w|volts?|v|pcs|pieces?|pairs?|years?|yrs?|months?|weeks?|days?|hours?|hrs?|am|pm|th|st|nd|rd|floor|bedrooms?|seats?|cc|usd|dollars?|%)(?![\p{L}])|\$|ፐርሰንት|ዓመት|አመት|ወር|ቀን|ሰዓት|ሰአት|ኪሎ|ሜትር|ሴ\.?ሜ|ሊትር|ካሬ|ኪ\.?ሜ|ጂቢ|ኛ|ፍሬ|ጥንድ|ሰው)/iu;
 /** Said of a number that is not the item's price. */
 const OTHER_MONEY =
-  /(?:deliver\w*|shipping|deposit|advance|pre-?pay\w*|save|off|discount of|above|over|orders? (?:of|over|above)|minimum|ማድረሻ|ማድረስ|ዴሊቨሪ|ዲሊቨሪ|ደሊቨሪ|ቅድሚያ|ቀብድ|መላኪያ|በላይ)[^\d\n\u1369-\u137c]{0,24}$/iu;
-const OTHER_AFTER = /^\s*(?:off\b|discount\b|delivery\b|deposit\b|ቅናሽ|ማድረሻ|ቀብድ|ቅድሚያ|በላይ|የማድረሻ)/iu;
+  /(?:deliver\w*|shipping|transport\w*|fees?|worth|regions?|outside addis|deposit|advance|pre-?pay\w*|save|off|discount of|above|over|orders? (?:of|over|above)|minimum|ማድረሻ|ማድረስ|ትራንስፖርት|ክልል|ዴሊቨሪ|ዲሊቨሪ|ደሊቨሪ|ቅድሚያ|ቀብድ|መላኪያ|በላይ)[^\d\n\u1369-\u137c]{0,24}$/iu;
+const OTHER_AFTER =
+  /^\s*(?:off\b|discount\b|(?:for |as )?(?:the )?(?:delivery|shipping|transport|deposit)\b|ቅናሽ|እናደርሳለን|እንልካለን|ማድረሻ|ቀብድ|ቅድሚያ|በላይ|የማድረሻ)/iu;
 const OLD_BEFORE =
   /(?:(?:^|[^\p{L}])(?:was|before|old(?: price)?|instead of|normal(?:ly)?|regular(?: price)?|original(?: price)?|used to be)|የነበረ|ከነበረው?|በፊት|የድሮ|የቀድሞ|መደበኛ ዋጋ)[^\d\n\u1369-\u137c]{0,16}$/iu;
 const OLD_AFTER = /^\s*(?:የነበረ|ነበር|ይሸጥ የነበረ|before\b)/iu;
 const NOW_BEFORE =
-  /(?:(?:^|[^\p{L}])(?:now|new price|discount(?:ed)?(?: price)?|sale(?: price)?|only|offer)|አሁን|በቅናሽ|የቅናሽ ዋጋ|ቅናሽ|ወደ|አዲስ ዋጋ)[^\d\n\u1369-\u137c]{0,16}$/iu;
+  /(?:(?:^|[^\p{L}])(?:now|new price|discounted(?: price)?|discount price|sale(?: price)?|only|offer)|አሁን|በቅናሽ|የቅናሽ ዋጋ|ወደ|አዲስ ዋጋ)[^\d\n\u1369-\u137c]{0,16}$/iu;
 /** "from 500", "starting 500", "ከ500 ጀምሮ": the real one depends. */
 const FROM_BEFORE =
   /(?:(?:^|[^\p{L}])(?:from|starting(?: (?:from|at))?|starts (?:from|at)))[^\d\n\u1369-\u137c]{0,12}$/iu;
@@ -188,7 +195,11 @@ interface Found {
   wide: Span;
   strong: boolean;
   label: boolean;
+  /** After a word for the price itself. */
+  word: boolean;
   alone: boolean;
+  /** A number with nothing said about it, which could be a price too. */
+  bare: boolean;
   old: boolean;
   now: boolean;
   unsure: boolean;
@@ -216,6 +227,7 @@ function pricesIn(text: string): Found[] {
     // "10k" or "5 m" alone may be anything.
     if (times && /^[km]$/.test(times) && !strong && !label) continue;
     if (!strong && (UNIT.test(after) || /\$\s*$/.test(before))) continue;
+    if (!strong && !label && CODE_BEFORE.test(before)) continue;
     if (OTHER_MONEY.test(before) || (birr && OTHER_AFTER.test(after))) continue;
     let value = valueOf(raw);
     if (times) value *= /^(?:m|million|ሚ)/.test(times) ? 1_000_000 : 1_000;
@@ -230,13 +242,20 @@ function pricesIn(text: string): Found[] {
       wide: [lineAt + said, end],
       strong,
       label,
+      word: PRICE_WORD.test(before),
+      bare: !strong && !label && value >= 100 && !(value >= 1950 && value <= 2035),
       alone: !/[\p{L}\d]/u.test(before) && !/[\p{L}\d]/u.test(after) && value >= 50,
       old:
         (OLD_BEFORE.test(before) && !now) ||
         OLD_AFTER.test(after) ||
         (/ከ\s*$/.test(before) && /ወደ/.test(after)),
       now,
-      unsure: FROM_BEFORE.test(before) || FROM_AFTER.test(after) || SEVERAL_BEFORE.test(before),
+      // "12,00" is 12 or 1,200.
+      unsure:
+        /^[.,]\d/.test(text.slice(end, lineEnd)) ||
+        FROM_BEFORE.test(before) ||
+        FROM_AFTER.test(after) ||
+        SEVERAL_BEFORE.test(before),
     });
   }
   // "1,500 - 2,000 birr": the currency is said once, for both.
@@ -249,7 +268,8 @@ const BETWEEN = new RegExp(`^(?:${TO}|${SP}*[/,]${SP}*)$`, "iu");
 
 /** The item's price among the numbers, or why there is none. */
 function choose(all: Found[]): { price: Found | null; unsure: boolean; shown: Found[] } {
-  const sure = all.filter((f) => f.strong);
+  // "Price: 3,200" counts as much as "150 birr": when they differ, the shop says which it is.
+  const sure = all.some((f) => f.strong) ? all.filter((f) => f.strong || (f.word && f.value >= 50_00)) : [];
   const said = sure.length ? sure : all.filter((f) => f.label);
   const from = said.length ? said : all.filter((f) => f.alone);
   let left = from.filter((f) => !f.old);
@@ -261,7 +281,12 @@ function choose(all: Found[]): { price: Found | null; unsure: boolean; shown: Fo
   }
   if (!left.length) return { price: null, unsure: false, shown: [] };
   if (different(left) > 1 || left.some((f) => f.unsure)) return { price: null, unsure: true, shown: left };
-  return { price: left[0]!, unsure: false, shown: [left[0]!] };
+  const price = left[0]!;
+  // "Small 900, big 1,300 birr": birr is said once, and the other may be a price as well.
+  const other = left.some((f) => f.word) ? [] : all.filter((f) => f.bare && f.value * 3 > price.value);
+  if (other.some((f) => f.value !== price.value))
+    return { price: null, unsure: true, shown: [...other, price] };
+  return { price, unsure: false, shown: [price] };
 }
 
 // ── The name ─────────────────────────────────────────────────
