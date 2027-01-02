@@ -82,6 +82,7 @@ const RESERVED = new Set([
   "about",
   "products",
   "shops",
+  "search",
 ]);
 
 export function isValidShopCode(code: string): boolean {

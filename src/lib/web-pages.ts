@@ -7,7 +7,8 @@
  * shop, its items and their prices exactly.
  *
  * Built only from values escaped here, so a shop's name can never become markup. The pages run
- * no scripts; the JSON-LD block is data (never run), with "<" escaped so it can't close the tag.
+ * one small script of our own, for the suggestions under the search box (lib/web-find.ts); the JSON-LD
+ * block is data (never run), with "<" escaped so it can't close the tag.
  */
 import { formatEtb } from "./money";
 
@@ -186,6 +187,8 @@ const W = {
   },
   faq: { en: "Questions", am: "ጥያቄዎች" },
   menu: { en: "Menu", am: "ምናሌ" },
+  searchBox: { en: "Search items and shops", am: "ዕቃና ሱቅ ይፈልጉ" },
+  close: { en: "Close", am: "ዝጋ" },
   products: { en: "Products", am: "ዕቃዎች" },
   shops: { en: "Shops", am: "ሱቆች" },
   openNow: { en: "Open now", am: "አሁን ክፈት" },
@@ -284,7 +287,7 @@ export const FAQ: Record<Hl, { q: string; a: string }[]> = {
 
 // ── Small pieces ────────────────────────────────────────────
 
-const money = (santim: number, hl: Hl) =>
+export const money = (santim: number, hl: Hl) =>
   hl === "am" ? formatEtb(santim).replace(/ ETB$/, " ብር") : formatEtb(santim);
 
 const unit = (u: string, hl: Hl) =>
@@ -325,12 +328,12 @@ const letters = (name: string) =>
     .join("")
     .toUpperCase();
 
-const avatar = (name: string, logo: string | null, size: number) =>
+export const avatar = (name: string, logo: string | null, size: number) =>
   logo
     ? `<img class="av" src="${e(logo)}" alt="" width="${size}" height="${size}">`
     : `<span class="av ini" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.38)}px">${e(letters(name))}</span>`;
 
-const SEAL = `<svg class="seal" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#2a78c0" d="M12 1.5l2.4 1.9 3-.4 1.1 2.8 2.8 1.1-.4 3 1.9 2.4-1.9 2.4.4 3-2.8 1.1-1.1 2.8-3-.4L12 22.5l-2.4-1.9-3 .4-1.1-2.8-2.8-1.1.4-3L1.2 12l1.9-2.4-.4-3 2.8-1.1L6.6 2.7l3 .4z"/><path fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M7.6 12.3l3 3 5.8-6.2"/></svg>`;
+export const SEAL = `<svg class="seal" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#2a78c0" d="M12 1.5l2.4 1.9 3-.4 1.1 2.8 2.8 1.1-.4 3 1.9 2.4-1.9 2.4.4 3-2.8 1.1-1.1 2.8-3-.4L12 22.5l-2.4-1.9-3 .4-1.1-2.8-2.8-1.1.4-3L1.2 12l1.9-2.4-.4-3 2.8-1.1L6.6 2.7l3 .4z"/><path fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M7.6 12.3l3 3 5.8-6.2"/></svg>`;
 
 /** The Yene Store mark: the white tote bag with the Y torn out, on a black circle (brand/logo). */
 export const MARK_PATH =
@@ -340,8 +343,11 @@ export const MARK_PATH =
 export const markSvg = (size: number, inverted = false) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="50" fill="${inverted ? "#ffffff" : "#111111"}"/><path fill="${inverted ? "#000000" : "#ffffff"}" fill-rule="evenodd" transform="scale(0.1953125)" d="${MARK_PATH}"/></svg>`;
 
-const button = (href: string, text: string, kind: "primary" | "plain" | "white" | "light" = "primary") =>
-  `<a class="btn ${kind}" href="${e(href)}">${e(text)}</a>`;
+export const button = (
+  href: string,
+  text: string,
+  kind: "primary" | "plain" | "white" | "light" = "primary",
+) => `<a class="btn ${kind}" href="${e(href)}">${e(text)}</a>`;
 
 /** JSON-LD as a data block: "<" escaped so a value can never close the tag. */
 const jsonLd = (data: unknown) =>
@@ -579,6 +585,40 @@ html[lang=am] .lp h1{letter-spacing:0;line-height:1.15;font-size:clamp(42px,7vw,
 .sc{background:var(--fog);border-radius:26px;padding:22px;color:var(--ink);display:block}.sc .t{display:flex;gap:14px;align-items:center}.sc .t>span:last-child{min-width:0}.sc .name{gap:5px;font-weight:700;font-size:19px;line-height:1.3;letter-spacing:-.02em}.sc .seal{width:16px;height:16px}.sc small{display:block;color:var(--grey);font-size:14px}
 .sc .pp{display:flex;gap:8px;margin-top:18px}.sc .pp img{border-radius:14px;height:112px;object-fit:cover;flex:1;min-width:0}
 .pages{display:flex;flex-wrap:wrap;gap:12px;margin-top:40px}
+/* Search (1 Jan 2027): the box on every page, its suggestions, and the results page. */
+.q{flex:1;min-width:0;max-width:440px;position:relative;margin:0 0 0 12px}
+.q .in{display:flex;align-items:center;gap:10px;height:44px;border-radius:22px;background:var(--fog);color:var(--grey);padding:0 6px 0 15px}
+.q svg{flex:none;display:block}.q input{flex:1;min-width:0;height:100%;border:0;outline:0;background:none;color:#000;font:inherit;font-size:16px;letter-spacing:-.01em;-webkit-appearance:none;appearance:none}.q input::placeholder{color:#6e6e73;opacity:1}.q input::-webkit-search-cancel-button{-webkit-appearance:none}
+.q .in:focus-within{background:#fff;outline:2px solid var(--blue)}
+.q .cl{display:none;border:0;background:none;color:var(--blue);font:inherit;font-weight:600;padding:10px 0 10px 14px;cursor:pointer}
+.pn{position:absolute;z-index:20;left:0;top:52px;width:min(760px,calc(100vw - 260px));background:#fff;border:1px solid #d6d6db;border-radius:26px;display:grid;grid-template-columns:1fr 1.06fr;overflow:auto;max-height:calc(100vh - 90px);color:#000;font-size:16.5px;letter-spacing:-.01em}
+.pn[hidden]{display:none}.pn>div{padding:12px 0 16px;min-width:0}.pn>div:only-child{grid-column:1/-1}.pn>div+div{border-left:1px solid var(--line)}
+.pn h4{font-size:14px;color:#6c6c70;font-weight:600;margin:8px 20px 4px;letter-spacing:0}
+.pn a{display:flex;align-items:center;gap:13px;padding:9px 20px;color:#000;flex:1;min-width:0}.pn a>svg,.pn button{color:#8a8a8e}.pn a>span:not(.av):not(.np){min-width:0;overflow-wrap:anywhere}.pn em{font-style:normal;margin-left:auto;color:#6e6e73}
+.pn a:hover,.pn a:focus-visible,.pn .w:hover{background:var(--fog);outline-offset:-3px}.pn .w{display:flex;align-items:center}.pn .w button{border:0;background:none;padding:10px 18px 10px 10px;cursor:pointer}
+.pn small{display:block;color:#6c6c70;font-size:14px;margin-top:1px}.pn .name{gap:5px}.pn .seal{width:16px;height:16px}.pn img:not(.av),.pn .np{width:48px;height:48px;border-radius:13px;object-fit:cover;flex:none;background:var(--fog)}.pn .av{flex:none}
+@media(max-width:1020px) and (min-width:801px){.top nav.main{gap:18px}.top nav a.l:nth-of-type(3){display:none}}
+@media(max-width:800px){
+.top .wrap{flex-wrap:wrap;height:auto;padding-bottom:10px;row-gap:0}.top .brand,.top nav.main{height:60px}
+.q{order:3;flex:1 0 100%;max-width:none;margin:0;display:flex;align-items:center}.q .in{flex:1;min-width:0}.q.on .cl{display:block}
+.pn{position:fixed;left:0;right:0;top:114px;bottom:0;width:auto;max-height:none;border:0;border-radius:0;display:block;border-top:.5px solid var(--line)}.pn>div+div{border-left:0;padding-top:0}.pn a{padding:11px 24px}.pn h4{margin:10px 24px 4px}
+html.qo{overflow:hidden}html.qo .top{-webkit-backdrop-filter:none;backdrop-filter:none;background:#fff}
+html:has(.mb[open]) .q{display:none}html:has(.mb[open]) .top .wrap{padding-bottom:0}
+}
+.fixd{margin:14px 0 0;color:var(--grey);font-size:18px}.fixd b{color:#000}.fixd a{font-weight:600}
+.rt{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:24px 0 0}.rt>a{height:40px;border-radius:20px;background:#000;color:#fff;font-weight:600;font-size:15.5px;padding:0 14px 0 18px;display:flex;align-items:center;gap:8px}
+.so{margin-left:auto;position:relative}.so summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:7px;font-weight:600;font-size:16px;height:40px}.so summary::-webkit-details-marker{display:none}.so div{position:absolute;right:0;top:44px;z-index:4;background:#fff;border:1px solid #d6d6db;border-radius:20px;overflow:hidden;min-width:220px}.so div a{display:block;padding:12px 20px;color:#000;white-space:nowrap}.so div a:hover{background:var(--fog)}.so div a[aria-current]{font-weight:700}
+.rs{display:flex;flex-wrap:wrap;gap:12px;margin-top:22px}.rs .shop{padding:12px 20px 12px 12px;max-width:none}.rs small{display:block;color:var(--grey);font-size:14px}
+.res{display:grid;grid-template-columns:236px minmax(0,1fr);gap:44px;margin-top:30px}.res>div:only-child{grid-column:1/-1}.res #fo{position:absolute;opacity:0;pointer-events:none}.res>label{display:none}
+@media(min-width:980px){.res .fl+div .grid{grid-template-columns:repeat(3,1fr)}}
+.fl h3{font-size:16px;margin:0 0 12px;letter-spacing:-.01em}.fl section{padding:0 0 22px;margin:0 0 22px;border-bottom:1px solid var(--line)}.fl section:last-child{border:0}
+.fr{display:flex;align-items:center;gap:11px;font-size:16px;padding:6px 0;color:#000}.fr em{margin-left:auto;font-style:normal;color:var(--grey);font-size:14.5px}.fr i{width:21px;height:21px;border-radius:7px;border:1.5px solid #c7c7cc;display:grid;place-items:center;color:#fff;flex:none}.fr.y i{background:#000;border-color:#000}
+.fl .pr2{display:flex;gap:8px}.fl .pr2 input:not([type=hidden]){flex:1;min-width:0;width:50%;height:42px;border:0;border-radius:12px;background:var(--fog);text-align:center;font:inherit;font-size:16px;color:#000}.fl .pr2 button{border:0;border-radius:12px;background:#000;color:#fff;font:inherit;font-size:14.5px;font-weight:600;padding:0 12px;cursor:pointer}
+.sz{display:flex;flex-wrap:wrap;gap:8px}.sz a{min-width:50px;height:38px;padding:0 13px;border-radius:12px;background:var(--fog);display:grid;place-items:center;font-size:15.5px;font-weight:500;color:#000}.sz a.y{background:#000;color:#fff}
+.co{display:flex;flex-wrap:wrap;gap:12px}.co span{display:block;width:30px;height:30px;border-radius:50%;border:1px solid rgba(0,0,0,.14)}.co a{border-radius:50%}.co a.y{outline:2px solid #000;outline-offset:3px}
+.mr summary{cursor:pointer;color:var(--blue);font-weight:600;font-size:15.5px;padding:6px 0}
+.nh{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin:40px 0 16px}.nh h2{margin:0}.nh a{font-weight:600;white-space:nowrap}
+@media(max-width:760px){.res{display:block;margin-top:16px}.res>label{display:inline-flex;align-items:center;gap:7px;height:42px;padding:0 18px;border-radius:21px;background:var(--fog);font-weight:600;font-size:15.5px;margin-bottom:20px;cursor:pointer}.res #fo:focus-visible+label{outline:3px solid var(--blue)}.fl{display:none}#fo:checked~.fl{display:block}#fo:checked+label{background:#000;color:#fff}.rt{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-left:-24px;margin-right:-24px;padding:0 24px}.rt::-webkit-scrollbar{display:none}.rt>a{white-space:nowrap;flex:none}.so{position:static;flex:none}.rt:has(.so[open]){overflow:visible;flex-wrap:wrap}.so[open]{width:100%;margin:0}.so[open] div{position:static;margin-top:6px}}
 /* Footer: black, the motto big, and YENE STORE stretched across the bottom edge (owner, 27 Dec: "bold footer"). */
 footer.fx{background:#000;color:#fff;overflow:hidden;margin-top:0}
 .fx .wrap{padding-top:72px;padding-bottom:28px}
@@ -620,6 +660,8 @@ interface LayoutInput {
   on?: ListKind;
   /** An extra class on the page, for its own styles. */
   cls?: string;
+  /** What the search box at the top already says. */
+  q?: string;
 }
 
 export type ListKind = "products" | "shops";
@@ -638,7 +680,17 @@ function siteMenu(ctx: PageCtx, on?: ListKind) {
 <div class="foot">${button(telegramLink(ctx.bot, ""), W.openNowTelegram[hl])}<p>${e(W.menuNote[hl])}</p></div></div></details></nav>`;
 }
 
-function layout(p: LayoutInput): Page {
+/**
+ * The search at the top of every page (lib/web-find.ts): a plain form, so it works without scripts;
+ * the script adds the suggestions. On a phone they fill the screen, with "Close".
+ */
+export const FIND_SCRIPT = "/_w/find.js";
+function searchBox(ctx: PageCtx, q: string) {
+  const hl = ctx.hl;
+  return `<form class="q" role="search" action="/search" method="get" data-from="/_w/find${hl === "am" ? "?hl=am" : "?hl=en"}"><div class="in"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM15.5 15.5 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" name="q" value="${e(q)}" placeholder="${e(W.searchBox[hl])}" aria-label="${e(W.searchBox[hl])}" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="80"></div>${hl === "am" ? '<input type="hidden" name="hl" value="am">' : ""}<button type="button" class="cl">${e(W.close[hl])}</button><div class="pn" hidden></div></form>`;
+}
+
+export function layout(p: LayoutInput): Page {
   const { ctx } = p;
   const hl = ctx.hl;
   const self = p.path ? pageUrl(ctx, p.path, hl) : null;
@@ -668,6 +720,7 @@ function layout(p: LayoutInput): Page {
     `<meta name="twitter:card" content="summary_large_image">`,
     ...p.data.map(jsonLd),
     `<style>${CSS}</style>`,
+    `<script src="${FIND_SCRIPT}" defer></script>`,
   ].filter(Boolean);
   const html = `<!doctype html>
 <html lang="${hl}">
@@ -677,6 +730,7 @@ ${head.join("\n")}
 <body>
 <header class="top"><div class="wrap">
 <a class="brand" href="${e(pageUrl(ctx, "/", hl))}">${markSvg(30)}<span>${e(siteName(hl))}</span></a>
+${searchBox(ctx, p.q ?? "")}
 ${siteMenu(ctx, p.on)}
 </div></header>
 <main${p.full ? "" : ` class="page${p.cls ? ` ${p.cls}` : ""}"`}>
@@ -838,7 +892,7 @@ const WEB_PICS = {
   },
 };
 
-const itemCard = (ctx: PageCtx, shopCode: string, i: ItemCardData, by?: string, ad = false) =>
+export const itemCard = (ctx: PageCtx, shopCode: string, i: ItemCardData, by?: string, ad = false) =>
   `<a class="card"${ad ? ' rel="sponsored"' : ""} href="${e(pageUrl(ctx, `/${shopCode}/${i.publicId}`, ctx.hl))}"><div class="ph">${
     i.photo ? `<img src="${e(i.photo)}" alt="${e(i.name)}" loading="lazy">` : ""
   }${ad ? `<span class="adtag">${e(W.ad[ctx.hl])}</span>` : ""}</div><div class="nm">${e(i.name)}</div><div>${cardPrice(i, ctx.hl)}</div>${
@@ -999,7 +1053,7 @@ export const listPath = (what: ListKind, slug: string | null, page: number) =>
 
 const plural = (n: number, one: string, many: string) =>
   `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
-const itemsCount = (n: number, hl: Hl) =>
+export const itemsCount = (n: number, hl: Hl) =>
   hl === "am" ? `${n.toLocaleString("en-US")} ${n === 1 ? "ዕቃ" : "ዕቃዎች"}` : plural(n, "item", "items");
 const shopsCount = (n: number, hl: Hl) =>
   hl === "am" ? `${n.toLocaleString("en-US")} ${n === 1 ? "ሱቅ" : "ሱቆች"}` : plural(n, "shop", "shops");
@@ -1609,6 +1663,9 @@ Allow: /v1/share/img/
 Disallow: /v1/
 Disallow: /telegram/
 Disallow: /health$
+Disallow: /search$
+Disallow: /search?
+Disallow: /_w/find?
 
 Sitemap: ${base}/sitemap.xml
 `;

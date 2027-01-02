@@ -339,7 +339,7 @@ export const SITEMAP_PAGE = 20_000;
 const onSale = sql`exists (select 1 from ${variants} v
   where v.shop_id = ${products.shopId} and v.product_id = ${products.id} and v.active)`;
 /** Codes whose address is one of our own pages (/about, /health, ...): never listed as a shop. */
-const OWN_PAGES = ["about", "apply", "health", "products", "shops", "telegram"];
+const OWN_PAGES = ["about", "apply", "health", "products", "search", "shops", "telegram"];
 const listedOpen = and(
   eq(shops.status, "open"),
   eq(shops.searchListed, true),
