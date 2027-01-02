@@ -30,6 +30,7 @@ import { ApiError } from "../lib/errors";
 import { log } from "../lib/logger";
 import { both, dayBoth, type Both } from "../lib/say";
 import { maskPhone } from "../lib/text";
+import { decideDeposit } from "./deposit-wallet";
 import { refuseOwnShop } from "./own-shop";
 import { queueMessage } from "./queue";
 import type { User } from "./users";
@@ -441,7 +442,15 @@ export type StrikeWhy = "no_order" | "cancelled" | "refused" | "no_answer";
  */
 export async function addStrike(
   tx: Tx,
-  s: { userId: number; shopId: number; about: string; why: StrikeWhy; counts: boolean },
+  s: {
+    userId: number;
+    shopId: number;
+    about: string;
+    why: StrikeWhy;
+    counts: boolean;
+    /** What they had put down for it: the team decides about it even when the mark itself counts. */
+    depositSantim?: number;
+  },
 ) {
   const [user] = await tx.select({ phone: users.phone }).from(users).where(eq(users.id, s.userId));
   const [row] = await tx
@@ -453,6 +462,7 @@ export async function addStrike(
       about: s.about,
       why: s.why,
       status: s.counts ? "counts" : "waiting",
+      ...(s.depositSantim ? { depositSantim: s.depositSantim, depositState: "held" as const } : {}),
     })
     .onConflictDoNothing()
     .returning();
@@ -507,12 +517,17 @@ async function banAfterStrikes(tx: Tx, mark: typeof strikes.$inferSelect) {
   return ban;
 }
 
-/** The team's answer about a mark that rests on the shop's word. */
+/**
+ * The team's answer about a mark that rests on the shop's word, and about the deposit behind it. A
+ * mark that counts already only has its deposit to decide; giving that back takes the mark away too,
+ * unless a ban started with it (lifting a ban is its own decision).
+ */
 export async function decideStrike(actorId: number, id: number, counts: boolean) {
   await db.transaction(async (tx) => {
     const [s] = await tx.select().from(strikes).where(eq(strikes.id, id)).for("update");
     if (!s) throw new ApiError(404, "not_found", "This mark wasn't found.");
-    if (s.status !== "waiting") throw new ApiError(409, "conflict", "Someone already decided this.");
+    if (s.status !== "waiting" && s.depositState !== "held")
+      throw new ApiError(409, "conflict", "Someone already decided this.");
     if (s.userId === actorId) throw new ApiError(403, "forbidden", "Another person must decide about you.");
     await refuseOwnShop(
       tx,
@@ -520,17 +535,19 @@ export async function decideStrike(actorId: number, id: number, counts: boolean)
       actorId,
       "You work or worked at this shop. Another person must decide.",
     );
+    const stays = s.status === "counts" && s.banId !== null;
     await tx
       .update(strikes)
-      .set({ status: counts ? "counts" : "dismissed", decidedBy: actorId, decidedAt: sql`now()` })
+      .set({ status: counts || stays ? "counts" : "dismissed", decidedBy: actorId, decidedAt: sql`now()` })
       .where(eq(strikes.id, id));
+    const lost = await decideDeposit(tx, s, counts);
     await tx.insert(auditLog).values({
       actorUserId: actorId,
       action: counts ? "platform.strike_counts" : "platform.strike_dismiss",
       target: `user:${s.userId}`,
-      data: { strike: id, about: s.about },
+      data: { strike: id, about: s.about, ...(lost === null ? {} : { depositLost: lost }) },
     });
-    if (counts) await banAfterStrikes(tx, { ...s, status: "counts" });
+    if (counts && s.status === "waiting") await banAfterStrikes(tx, { ...s, status: "counts" });
   });
   await applyBans();
 }
@@ -714,7 +731,7 @@ export async function toDecide() {
       .from(strikes)
       .innerJoin(users, eq(users.id, strikes.userId))
       .innerJoin(shops, eq(shops.id, strikes.shopId))
-      .where(eq(strikes.status, "waiting"))
+      .where(or(eq(strikes.status, "waiting"), eq(strikes.depositState, "held")))
       .orderBy(strikes.id)
       .limit(200),
   ]);
@@ -740,6 +757,9 @@ export async function toDecide() {
       shop,
       about: s.about,
       why: s.why,
+      /** The mark counts already; only the deposit waits. */
+      counted: s.status === "counts",
+      depositSantim: s.depositState === "held" ? s.depositSantim : 0,
       at: s.createdAt.toISOString(),
     })),
   };
@@ -749,7 +769,7 @@ export async function toDecide() {
 export async function decideCount(): Promise<number> {
   const [r] = await db.execute<{ n: number }>(sql`
     select ((select count(*) from cheat_flags where status = 'open')
-          + (select count(*) from strikes where status = 'waiting'))::int as n`);
+          + (select count(*) from strikes where status = 'waiting' or deposit_state = 'held'))::int as n`);
   return Number(r?.n ?? 0);
 }
 

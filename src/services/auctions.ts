@@ -3,7 +3,11 @@
  * the highest bid wins it. The winner then has a day to finish a normal order at that price.
  *
  * Every change to an auction happens under its row lock, and its end is judged by the database
- * clock. Locks are always taken in this order: the person, the shop (for share), the auction, stock.
+ * clock. Locks are always taken in this order: the person, the shop (for share), the auction, its
+ * payment, stock.
+ *
+ * Before bidding a person pays a deposit (deposits.ts). Verified shops host for free; another shop
+ * pays a fee for each auction, and it starts once the team has seen the money.
  */
 import { and, asc, desc, eq, gt, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { db, type Conn, type Tx } from "../db";
@@ -14,6 +18,7 @@ import {
   bids,
   cheatFlags,
   orders,
+  payments,
   platformSettings,
   productPhotos,
   products,
@@ -25,11 +30,12 @@ import {
 } from "../db/schema";
 import { inShop, trustedShopId, type ShopId } from "../db/scope";
 import { env } from "../env";
+import { isUniqueViolation } from "../lib/db-errors";
 import { ApiError } from "../lib/errors";
 import { randomId } from "../lib/ids";
 import { log } from "../lib/logger";
 import { both, etbBoth, momentBoth, type Both } from "../lib/say";
-import { auctionLink, manageAuctionLink } from "../lib/start-param";
+import { adminPaymentLink, auctionLink, manageAuctionLink } from "../lib/start-param";
 import {
   addFlag,
   addStrike,
@@ -40,7 +46,17 @@ import {
   requireNotBanned,
   requireShopNotBanned,
 } from "./bans";
-import { planAllows } from "./billing";
+import {
+  checkers,
+  cleanReference,
+  DUPLICATE,
+  getBilling,
+  payMethods,
+  refuseOwnPayment,
+  type PayMethod,
+} from "./billing";
+import { heldFor, requireDeposit, walletOf } from "./deposit-wallet";
+import { depositHere } from "./deposits";
 import { kindOf } from "./kinds";
 import { shopCard, shopCols } from "./marketplace";
 import { seesProfit } from "./money";
@@ -49,7 +65,7 @@ import { queueMessage } from "./queue";
 import { reviewerName, worksAt } from "./reviews";
 import { giveBack, putAside } from "./set-aside";
 import { stockRecipients, type Shop } from "./shops";
-import { mediaUrl } from "./storage";
+import { mediaUrl, paperExists, receiptBelongsTo } from "./storage";
 import { isOn, onSwitchedBack, requireOn } from "./switches";
 import type { User } from "./users";
 
@@ -59,6 +75,8 @@ const MAX_SANTIM = 100_000_000_00;
 export const LAST_MINUTES = 2;
 /** The shop has this long to offer the piece to the next person. */
 const DECIDE_HOURS = 48;
+/** A shop that takes no orders (cars) has this long to say that the winner didn't buy. */
+const SAY_DAYS = 14;
 const OPEN_AT_ONCE = 20;
 const MINUTE = 60_000;
 
@@ -67,24 +85,43 @@ const MINUTE = 60_000;
 export interface AuctionRules {
   maxDays: number;
   finishHours: number;
+  /** The deposit a bid needs, in percent of the bid. 0 = none. Running auctions keep the one they began with. */
+  depositPct: number;
+  /** What a shop without the verified badge pays for each auction. 0 = free for everyone. */
+  hostFeeSantim: number;
+  /** Shops with the verified badge host for free. */
+  freeVerified: boolean;
 }
-const RULE_LIMITS: Record<keyof AuctionRules, [number, number]> = { maxDays: [1, 30], finishHours: [2, 168] };
+type NumberRule = Exclude<keyof AuctionRules, "freeVerified">;
+const RULE_LIMITS: Record<NumberRule, [number, number]> = {
+  maxDays: [1, 30],
+  finishHours: [2, 168],
+  depositPct: [0, 50],
+  hostFeeSantim: [0, 100_000_00],
+};
 const KEY = "auctions";
 
 export async function auctionRules(conn: Conn = db): Promise<AuctionRules> {
   const [row] = await conn.select().from(platformSettings).where(eq(platformSettings.key, KEY));
   const v = (row?.value ?? {}) as Partial<Record<keyof AuctionRules, unknown>>;
-  const pick = (k: keyof AuctionRules, or: number) =>
+  const pick = (k: NumberRule, or: number) =>
     Number.isInteger(v[k]) && (v[k] as number) >= RULE_LIMITS[k][0] && (v[k] as number) <= RULE_LIMITS[k][1]
       ? (v[k] as number)
       : or;
-  return { maxDays: pick("maxDays", 7), finishHours: pick("finishHours", 24) };
+  return {
+    maxDays: pick("maxDays", 7),
+    finishHours: pick("finishHours", 24),
+    depositPct: pick("depositPct", 5),
+    hostFeeSantim: pick("hostFeeSantim", 200_00),
+    freeVerified: v.freeVerified !== false,
+  };
 }
 
 export async function setAuctionRules(actorId: number, patch: Partial<AuctionRules>) {
   return db.transaction(async (tx) => {
     const next = { ...(await auctionRules(tx)), ...patch };
-    for (const k of Object.keys(RULE_LIMITS) as (keyof AuctionRules)[])
+    if (next.hostFeeSantim % 100 !== 0) throw wrong("hostFeeSantim", "Use whole birr.");
+    for (const k of Object.keys(RULE_LIMITS) as NumberRule[])
       if (!Number.isInteger(next[k]) || next[k] < RULE_LIMITS[k][0] || next[k] > RULE_LIMITS[k][1])
         throw new ApiError(
           422,
@@ -280,7 +317,15 @@ export interface AuctionInput {
   /** Null = now. */
   startsAt: string | null;
   endsAt: string;
+  /** The hosting fee, for a shop that has to pay it. */
+  fee?: { method: PayMethod; reference: string; receiptKey: string; amountSantim: number } | null;
+  /** Channels to post it in. Kept for later when the fee has to be checked first. */
+  channels?: number[];
 }
+
+/** What this shop pays to host one auction. 0 = nothing. */
+const hostFee = (shop: Pick<Shop, "verifiedAt">, rules: AuctionRules) =>
+  rules.freeVerified && shop.verifiedAt ? 0 : rules.hostFeeSantim;
 
 const wrong = (field: string, message: string) =>
   new ApiError(422, "validation_failed", message, { [field]: "Check" });
@@ -325,12 +370,18 @@ export async function createAuction(shop: Shop, shopId: ShopId, actorId: number,
   const h = hourInAddis(ends);
   if (h < 8 || h > 22 || (h === 22 && minuteInAddis(ends) > 0))
     throw wrong("endsAt", "It must end between 08:00 and 22:00, when people are awake.");
+  const fee = input.fee ? { ...input.fee, reference: cleanReference(input.fee.reference) } : null;
+  if (fee) {
+    if (!payMethods(await getBilling()).includes(fee.method)) throw wrong("method", "Choose how you paid.");
+    if (!receiptBelongsTo(fee.receiptKey, shopId) || !(await paperExists(fee.receiptKey, true)))
+      throw new ApiError(422, "validation_failed", "The receipt photo didn't arrive. Add it again.", {
+        receipt: "Missing",
+      });
+  }
 
-  return db.transaction(async (tx) => {
+  const make = async (tx: Tx) => {
     const at = await lockShop(tx, shop.id);
     if (at.status !== "open") throw new ApiError(409, "shop_closed", "Open your shop first.");
-    if (!(await planAllows(shopId, "auction", tx)))
-      throw new ApiError(403, "plan_limit", "Auctions come with a bigger plan.");
     await requireShopNotBanned(shop.id, "auction", tx);
     const [v] = await tx
       .select({ id: variants.id, productId: products.id, active: variants.active, status: products.status })
@@ -354,12 +405,32 @@ export async function createAuction(shop: Shop, shopId: ShopId, actorId: number,
       .select({ variantId: auctions.variantId })
       .from(auctions)
       .where(
-        inShop(auctions.shopId, shopId, inArray(auctions.status, ["open", "checking", "won", "lapsed"])),
+        inShop(
+          auctions.shopId,
+          shopId,
+          inArray(auctions.status, ["paying", "open", "checking", "won", "lapsed"]),
+        ),
       );
     if (mine.some((m) => m.variantId === v.id))
       throw new ApiError(409, "conflict", "This item already has an auction that isn't finished.");
     if (mine.length >= OPEN_AT_ONCE)
       throw new ApiError(409, "conflict", `At most ${OPEN_AT_ONCE} auctions at a time.`);
+    const due = hostFee(at, rules);
+    if (due > 0 && !fee)
+      throw new ApiError(409, "conflict", "Hosting an auction costs a fee.", {
+        fee: "Due",
+        amountSantim: due,
+      });
+    // A badge that came meanwhile, or a new price: never keep money that isn't owed.
+    if (fee && fee.amountSantim !== due)
+      throw new ApiError(
+        409,
+        "conflict",
+        due === 0
+          ? "You don't have to pay any more. Open the page again."
+          : "The fee changed. Check it and send again.",
+        { amount: "Changed", amountSantim: due },
+      );
     if (!(await putAside(tx, shopId, v.id, 1)))
       throw new ApiError(409, "out_of_stock", "None of this item is free. Check the stock.");
     const [a] = await tx
@@ -376,6 +447,8 @@ export async function createAuction(shop: Shop, shopId: ShopId, actorId: number,
         startsAt: starts,
         endsAt: ends,
         createdBy: actorId,
+        depositPct: rules.depositPct,
+        ...(due > 0 ? { status: "paying" as const, postTo: input.channels ?? [] } : {}),
       })
       .returning();
     await tx.insert(auditLog).values({
@@ -383,9 +456,175 @@ export async function createAuction(shop: Shop, shopId: ShopId, actorId: number,
       actorUserId: actorId,
       action: "auction.start",
       target: `auction:${a!.id}`,
-      data: { first: input.firstSantim, ends: ends.toISOString() },
+      data: { first: input.firstSantim, ends: ends.toISOString(), ...(due > 0 ? { fee: due } : {}) },
     });
+    if (fee && due > 0) {
+      const [pay] = await tx
+        .insert(payments)
+        .values({
+          kind: "hosting",
+          shopId,
+          auctionId: a!.id,
+          amountSantim: due,
+          method: fee.method,
+          reference: fee.reference,
+          receiptKey: fee.receiptKey,
+          submittedBy: actorId,
+        })
+        .returning({ id: payments.id });
+      const item = title(await itemOf(a!, tx));
+      const sum = etbBoth(due);
+      for (const id of await checkers(tx))
+        await queueMessage(tx, {
+          chatId: id,
+          dedupeKey: `pay${pay!.id}:staff:${id}`,
+          text: both(
+            `New payment to check: ${at.name}, ${sum.en} to host an auction (${item}). It starts when you confirm it.`,
+            `የሚረጋገጥ አዲስ ክፍያ፦ ${at.name}፣ ጨረታ ለማካሄድ ${sum.am} (${item})። ሲያረጋግጡ ይጀምራል።`,
+          ),
+          buttons: [
+            [{ text: both("Check it", "ይመልከቱ"), url: adminPaymentLink(env.TELEGRAM_BOT_USERNAME, pay!.id) }],
+          ],
+        });
+    }
     return a!;
+  };
+  try {
+    return await db.transaction(make);
+  } catch (err) {
+    if (isUniqueViolation(err, "payments_reference_key")) throw DUPLICATE();
+    throw err;
+  }
+}
+
+/**
+ * When it ends if it starts only now: as long as the shop had chosen. An end at night moves to the
+ * next morning, never closer.
+ */
+export function movedEnd(starts: Date, ends: Date, now: Date): Date {
+  const late = now.getTime() - starts.getTime();
+  if (late <= 0) return ends;
+  const end = new Date(ends.getTime() + late);
+  const addis = new Date(end.getTime() + 3 * 3_600_000);
+  const h = addis.getUTCHours() + addis.getUTCMinutes() / 60;
+  if (h >= 8 && h <= 22) return end;
+  const morning = new Date(addis);
+  if (h > 22) morning.setUTCDate(morning.getUTCDate() + 1);
+  morning.setUTCHours(8, 0, 0, 0);
+  return new Date(morning.getTime() - 3 * 3_600_000);
+}
+
+const hostedBy = async (paymentId: number) => {
+  const [p] = await db
+    .select({ shopId: payments.shopId, auctionId: payments.auctionId })
+    .from(payments)
+    .where(and(eq(payments.id, paymentId), eq(payments.kind, "hosting")));
+  if (!p) throw new ApiError(404, "not_found", "Payment not found.");
+  return { shopId: p.shopId!, auctionId: p.auctionId! };
+};
+
+/** The team saw the hosting fee: the auction starts (called by billing.ts confirmPayment). */
+export async function confirmHosting(paymentId: number, staffId: number): Promise<number> {
+  const at = await hostedBy(paymentId);
+  return db.transaction(async (tx) => {
+    const shop = await lockShop(tx, at.shopId);
+    const a = await lockAuction(tx, eq(auctions.id, at.auctionId));
+    const [p] = await tx.select().from(payments).where(eq(payments.id, paymentId)).for("update");
+    if (p!.status !== "waiting") throw new ApiError(409, "conflict", "This payment was already checked.");
+    await refuseOwnPayment(tx, p!, staffId);
+    if (a.status !== "paying" || shop.status !== "open")
+      throw new ApiError(
+        409,
+        "conflict",
+        'This auction can\'t start any more. Reject this payment with "Money received, send it back" on.',
+      );
+    await requireShopNotBanned(shop.id, "auction", tx);
+    const now = new Date();
+    const [on] = await tx
+      .update(auctions)
+      .set({
+        status: "open",
+        startsAt: a.startsAt.getTime() > now.getTime() ? a.startsAt : now,
+        endsAt: movedEnd(a.startsAt, a.endsAt, now),
+        updatedAt: sql`now()`,
+      })
+      .where(eq(auctions.id, a.id))
+      .returning();
+    await tx
+      .update(payments)
+      .set({ status: "confirmed", decidedBy: staffId, decidedAt: sql`now()`, updatedAt: sql`now()` })
+      .where(eq(payments.id, paymentId));
+    await tx.insert(auditLog).values({
+      shopId: shop.id,
+      actorUserId: staffId,
+      action: "billing.confirm",
+      target: `payment:${paymentId}`,
+      data: { auction: a.id },
+    });
+    const item = title(await itemOf(a, tx));
+    const ends = momentBoth(on!.endsAt);
+    await tellShop(
+      tx,
+      a,
+      "started",
+      both(
+        `Payment received, thank you. Your auction is on: ${item}\nIt ends ${ends.en}.`,
+        `ክፍያው ደርሷል፣ እናመሰግናለን። ጨረታዎ ተከፍቷል፦ ${item}\nየሚያበቃው፦ ${ends.am}`,
+      ),
+    );
+    return paymentId;
+  });
+}
+
+/** The team didn't find the money, or doesn't accept the auction and sends the fee back. */
+export async function rejectHosting(
+  paymentId: number,
+  staffId: number,
+  reason: string,
+  refund: boolean,
+): Promise<number> {
+  const at = await hostedBy(paymentId);
+  return db.transaction(async (tx) => {
+    await lockShop(tx, at.shopId);
+    const a = await lockAuction(tx, eq(auctions.id, at.auctionId));
+    const [p] = await tx.select().from(payments).where(eq(payments.id, paymentId)).for("update");
+    if (p!.status !== "waiting") throw new ApiError(409, "conflict", "This payment was already checked.");
+    await refuseOwnPayment(tx, p!, staffId);
+    await tx
+      .update(payments)
+      .set({
+        status: refund ? "to_refund" : "rejected",
+        decidedBy: staffId,
+        decidedAt: sql`now()`,
+        note: reason,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(payments.id, paymentId));
+    if (a.status === "paying")
+      await endUnsold(tx, a, "stopped", { stoppedBy: "platform", stopReason: reason.slice(0, 200) });
+    await tx.insert(auditLog).values({
+      shopId: a.shopId,
+      actorUserId: staffId,
+      action: "billing.reject",
+      target: `payment:${paymentId}`,
+      data: { note: reason, refund, auction: a.id },
+    });
+    const item = title(await itemOf(a, tx));
+    await tellShop(
+      tx,
+      a,
+      "refused",
+      refund
+        ? both(
+            `We can't host this auction: ${item}\n\nReason: ${reason}\n\nWe will send your fee back.`,
+            `ይህን ጨረታ ማካሄድ አንችልም፦ ${item}\n\nምክንያት፦ ${reason}\n\nክፍያዎን መልሰን እንልካለን።`,
+          )
+        : both(
+            `We couldn't find your hosting fee: ${item}\n\nReason: ${reason}\n\nYou can start the auction again with the right details.`,
+            `የጨረታ ክፍያዎን ማግኘት አልቻልንም፦ ${item}\n\nምክንያት፦ ${reason}\n\nትክክለኛውን መረጃ አስገብተው ጨረታውን እንደገና መጀመር ይችላሉ።`,
+          ),
+    );
+    return paymentId;
   });
 }
 
@@ -394,6 +633,7 @@ export async function createAuction(shop: Shop, shopId: ShopId, actorId: number,
 const nextBid = (a: Auction) => (a.priceSantim === null ? a.firstSantim : a.priceSantim + a.stepSantim);
 
 function mustBeOpen(a: Auction & { over: boolean; begun: boolean }) {
+  if (a.status === "paying") throw gone();
   if (a.status === "stopped") throw new ApiError(409, "conflict", "This auction was stopped.");
   if (a.status !== "open" || a.over) throw new ApiError(409, "conflict", "This auction has ended.");
   if (!a.begun) throw new ApiError(409, "conflict", "This auction hasn't started yet.");
@@ -437,10 +677,13 @@ export async function placeBid(
     const a = await lockAuction(tx, eq(auctions.publicId, publicId));
     mustBeOpen(a);
     const before = a.leaderId;
+    // The limit stays under the buy now price: above it, buying now is cheaper.
+    const limit = max !== null && a.buyNowSantim !== null ? Math.min(max, a.buyNowSantim - 100) : max;
     if (before === user.id) {
       // Already the highest: only the secret limit can change, never the price they pay.
       if (max === null || max < a.priceSantim!)
         throw new ApiError(409, "conflict", "Yours is the highest bid already.", { leading: true });
+      await requireDeposit(tx, user.id, a, Math.max(a.priceSantim!, limit!));
     } else {
       const least = nextBid(a);
       if (amount < least)
@@ -456,10 +699,9 @@ export async function placeBid(
         throw new ApiError(422, "validation_failed", "This is much more than the next bid. Is it right?", {
           sure: "Needed",
         });
+      await requireDeposit(tx, user.id, a, Math.max(amount, limit ?? 0));
       await tx.insert(bids).values({ auctionId: a.id, userId: user.id, amountSantim: amount });
     }
-    // The limit stays under the buy now price: above it, buying now is cheaper.
-    const limit = max !== null && a.buyNowSantim !== null ? Math.min(max, a.buyNowSantim - 100) : max;
     // The leader can also lower it, down to what they pay now.
     if (limit !== null && (before === user.id || limit > amount))
       await tx
@@ -539,6 +781,7 @@ export async function buyNow(user: User, publicId: string) {
     mustBeOpen(a);
     if (a.buyNowSantim === null || (a.priceSantim ?? 0) >= a.buyNowSantim)
       throw new ApiError(409, "conflict", "It can't be bought at once any more. You can still bid.");
+    await requireDeposit(tx, user.id, a, a.buyNowSantim);
     await win(tx, a, shop, user.id, a.buyNowSantim, 1);
   });
   return auctionView(publicId, user);
@@ -838,6 +1081,7 @@ async function winnerLate(id: number) {
         about: `auction:${a.id}`,
         why: "no_order",
         counts: true,
+        depositSantim: await heldFor(tx, a.winnerId!, `auction:${a.id}`),
       });
   });
 }
@@ -887,7 +1131,14 @@ export async function finishAuction(user: User, publicId: string, input: FinishI
       await giveBack(tx, shopId, a.variantId, 1);
       await tx
         .update(auctions)
-        .set({ status: "sold", requestId: r!.id, winUntil: null, updatedAt: sql`now()` })
+        .set({
+          status: "sold",
+          requestId: r!.id,
+          winUntil: null,
+          // Only the first winner promised to buy, so only about them can the shop say they didn't.
+          heldUntil: a.offers === 1 ? sql`now() + make_interval(days => ${SAY_DAYS})` : null,
+          updatedAt: sql`now()`,
+        })
         .where(eq(auctions.id, a.id));
       const price = etbBoth(a.winSantim!);
       await tellShop(
@@ -937,8 +1188,13 @@ const cleanReason = (raw: string) => {
   return r;
 };
 
-/** Stops a running auction. The bidders are told, with the reason. */
+/** Stops a running auction. The bidders are told, with the reason. A fee nobody has checked yet goes back. */
 async function stopLocked(tx: Tx, a: Auction, by: "shop" | "platform" | "system", reason: string) {
+  if (a.status === "paying")
+    await tx
+      .update(payments)
+      .set({ status: "to_refund", note: reason, updatedAt: sql`now()` })
+      .where(and(eq(payments.auctionId, a.id), eq(payments.kind, "hosting"), eq(payments.status, "waiting")));
   const n = await endUnsold(tx, a, "stopped", {
     stoppedBy: by,
     stopReason: reason,
@@ -954,7 +1210,8 @@ export async function stopAuction(shopId: ShopId, actorId: number, id: number, r
   await db.transaction(async (tx) => {
     await lockShop(tx, shopId);
     const a = await lockAuction(tx, inShop(auctions.shopId, shopId, eq(auctions.id, id)));
-    if (a.status !== "open" || a.over) throw new ApiError(409, "conflict", "This auction has ended.");
+    if (a.status !== "paying" && (a.status !== "open" || a.over))
+      throw new ApiError(409, "conflict", "This auction has ended.");
     await stopLocked(tx, a, "shop", reason);
     await tx.insert(auditLog).values({
       shopId,
@@ -1026,6 +1283,35 @@ export async function giveUp(shopId: ShopId, id: number) {
   });
 }
 
+/** Cars, rentals and houses: the shop says whether the winner bought it. "No" waits for the team. */
+export async function saidBought(shopId: ShopId, actorId: number, id: number, bought: boolean) {
+  await db.transaction(async (tx) => {
+    await lockShop(tx, shopId);
+    const a = await lockAuction(tx, inShop(auctions.shopId, shopId, eq(auctions.id, id)));
+    if (a.status !== "sold" || !a.heldUntil || a.heldUntil.getTime() <= Date.now())
+      throw new ApiError(409, "conflict", "This auction has ended.");
+    if (!bought)
+      await addStrike(tx, {
+        userId: a.winnerId!,
+        shopId: a.shopId,
+        about: `auction:${a.id}`,
+        why: "refused",
+        counts: false,
+        depositSantim: await heldFor(tx, a.winnerId!, `auction:${a.id}`),
+      });
+    await tx
+      .update(auctions)
+      .set({ heldUntil: null, updatedAt: sql`now()` })
+      .where(eq(auctions.id, id));
+    await tx.insert(auditLog).values({
+      shopId,
+      actorUserId: actorId,
+      action: bought ? "auction.bought" : "auction.not_bought",
+      target: `auction:${id}`,
+    });
+  });
+}
+
 /** An owner can't take a break while people are bidding (manage-pause.ts). */
 export async function hasLiveAuction(shopId: ShopId, conn: Conn = db): Promise<boolean> {
   const [a] = await conn
@@ -1054,7 +1340,7 @@ export async function platformStop(actorId: number, id: number, rawReason: strin
     if (!found) throw gone();
     await lockShop(tx, found.shopId);
     const a = await lockAuction(tx, eq(auctions.id, id));
-    if (!["open", "checking", "won", "lapsed"].includes(a.status))
+    if (!["paying", "open", "checking", "won", "lapsed"].includes(a.status))
       throw new ApiError(409, "conflict", "This auction has ended.");
     if (await worksAt(a.shopId, actorId, tx))
       throw new ApiError(403, "forbidden", "You work or worked at this shop. Another person must decide.");
@@ -1137,14 +1423,14 @@ export async function auctionSweep() {
   // A shop that can't sell now, or an item that is gone: nobody should go on bidding for it.
   const stop = await db.execute<{ id: number }>(sql`
     select a.id from auctions a join shops s on s.id = a.shop_id join products p on p.id = a.product_id
-    where a.status in ('open', 'checking', 'lapsed')
+    where a.status in ('paying', 'open', 'checking', 'lapsed')
       and (s.status <> 'open' or p.deleted_at is not null or p.platform_hidden_at is not null) limit 100`);
   await each(stop, "stopping an auction failed", (id) =>
     db.transaction(async (tx) => {
       const [f] = await tx.select({ shopId: auctions.shopId }).from(auctions).where(eq(auctions.id, id));
       await lockShop(tx, f!.shopId);
       const a = await lockAuction(tx, eq(auctions.id, id));
-      if (["open", "checking", "lapsed"].includes(a.status))
+      if (["paying", "open", "checking", "lapsed"].includes(a.status))
         await stopLocked(tx, a, "system", "The shop can't sell it now. · ሱቁ አሁን መሸጥ አይችልም።");
     }),
   );
@@ -1205,8 +1491,8 @@ async function remindWinners() {
         chatId: a.winnerId!,
         dedupeKey: `auc${id}:remind`,
         text: both(
-          `You won ${item}. Finish your order before ${until.en}, or it counts as not buying.`,
-          `${item} አሸንፈዋል። ትዕዛዝዎን ከ${until.am} በፊት ያጠናቅቁ፤ ካልሆነ እንዳልገዙ ይቆጠራል።`,
+          `You won ${item}. Finish your order before ${until.en}, or it counts as not buying${a.depositPct ? " and you can lose your deposit" : ""}.`,
+          `${item} አሸንፈዋል። ትዕዛዝዎን ከ${until.am} በፊት ያጠናቅቁ፤ ካልሆነ እንዳልገዙ ይቆጠራል${a.depositPct ? "፣ መያዣዎንም ሊያጡ ይችላሉ" : ""}።`,
         ),
         buttons: [
           [
@@ -1230,6 +1516,9 @@ export async function auctionsSwitched(tx: Tx, hiddenSeconds: number) {
     where status = 'open' and ends_at > now() - ${gap}`);
   await tx.execute(
     sql`update auctions set win_until = win_until + ${gap} where status in ('won', 'lapsed') and win_until > now() - ${gap}`,
+  );
+  await tx.execute(
+    sql`update auctions set held_until = held_until + ${gap} where held_until > now() - ${gap}`,
   );
 }
 
@@ -1267,7 +1556,22 @@ async function removeFrom(tx: Tx, auctionId: number, userId: number) {
     .set({ removedAt: sql`now()` })
     .where(and(eq(bids.auctionId, a.id), eq(bids.userId, userId), isNull(bids.removedAt)));
   await tx.delete(bidLimits).where(and(eq(bidLimits.auctionId, a.id), eq(bidLimits.userId, userId)));
-  if (running) await settle(tx, a);
+  if (running) {
+    let now = await settle(tx, a);
+    // Someone who was passed leads again. Their deposit was free meanwhile: if it is used or sent
+    // back by now, they aren't held to that old bid.
+    while (now.leaderId !== null && now.depositPct > 0) {
+      const w = await walletOf(now.leaderId, tx);
+      if (w.inUse <= w.balance) break;
+      const passed = now.leaderId;
+      await tx
+        .update(bids)
+        .set({ removedAt: sql`now()` })
+        .where(and(eq(bids.auctionId, a.id), eq(bids.userId, passed), isNull(bids.removedAt)));
+      await tx.delete(bidLimits).where(and(eq(bidLimits.auctionId, a.id), eq(bidLimits.userId, passed)));
+      now = await settle(tx, a);
+    }
+  }
   // A banned winner's time is over now. The shop can offer it to the next person, and no mark is
   // added: the ban is there already.
   else if (a.status === "won" && a.winnerId === userId)
@@ -1284,12 +1588,17 @@ onBan(async (ban) => {
   const mine = await db
     .select({ id: auctions.id })
     .from(auctions)
-    .where(and(eq(auctions.shopId, ban.shopId), inArray(auctions.status, ["open", "checking", "lapsed"])));
+    .where(
+      and(
+        eq(auctions.shopId, ban.shopId),
+        inArray(auctions.status, ["paying", "open", "checking", "lapsed"]),
+      ),
+    );
   for (const m of mine)
     await db.transaction(async (tx) => {
       await lockShop(tx, ban.shopId!);
       const a = await lockAuction(tx, eq(auctions.id, m.id));
-      if (["open", "checking", "lapsed"].includes(a.status))
+      if (["paying", "open", "checking", "lapsed"].includes(a.status))
         await stopLocked(tx, a, "platform", "Yene Store stopped it. · የኔ ስቶር አቁሞታል።");
     });
 });
@@ -1434,6 +1743,8 @@ export async function auctionView(publicId: string, viewer: User) {
     .select({ ...shopCols, id: shops.id, status: shops.status, phone: shops.phone })
     .from(shops)
     .where(eq(shops.id, a.shopId));
+  const own = await isShopsOwn(shop!, viewer);
+  if (a.status === "paying" && !own) throw gone();
   const item = await itemOf(a);
   const photos = await db
     .select({ url: productPhotos.url })
@@ -1486,7 +1797,8 @@ export async function auctionView(publicId: string, viewer: User) {
     now: new Date().toISOString(),
     soldSantim: a.status === "sold" || a.status === "won" ? a.winSantim : null,
     stopReason: a.stopReason,
-    own: await isShopsOwn(shop!, viewer),
+    own,
+    deposit: own || a.status !== "open" ? null : await depositHere(viewer, a),
     mine: {
       topSantim: top?.n || null,
       maxSantim: limit?.maxSantim ?? null,
@@ -1580,10 +1892,15 @@ export async function myAuctions(userId: number) {
 }
 
 export async function shopAuctions(shopId: ShopId) {
+  const [rules, billing, [shop]] = await Promise.all([
+    auctionRules(),
+    getBilling(),
+    db.select({ verifiedAt: shops.verifiedAt }).from(shops).where(eq(shops.id, shopId)),
+  ]);
   const rows = await cards(
     eq(auctions.shopId, shopId),
     [
-      sql`case when ${auctions.status} in ('open', 'checking', 'won', 'lapsed') then 0 else 1 end`,
+      sql`case when ${auctions.status} in ('paying', 'open', 'checking', 'won', 'lapsed') then 0 else 1 end`,
       desc(auctions.id),
     ],
     100,
@@ -1596,12 +1913,20 @@ export async function shopAuctions(shopId: ShopId) {
         .select({ variantId: auctions.variantId })
         .from(auctions)
         .where(
-          inShop(auctions.shopId, shopId, inArray(auctions.status, ["open", "checking", "won", "lapsed"])),
+          inShop(
+            auctions.shopId,
+            shopId,
+            inArray(auctions.status, ["paying", "open", "checking", "won", "lapsed"]),
+          ),
         )
     ).map((r) => r.variantId),
-    allowed: await planAllows(shopId, "auction"),
     on: await isOn("auctions"),
-    rules: await auctionRules(),
+    rules,
+    /** What hosting one costs this shop now, and how it can pay. */
+    feeSantim: hostFee(shop!, rules),
+    verified: shop!.verifiedAt !== null,
+    payTo: billing.payTo,
+    methods: payMethods(billing),
     now: new Date().toISOString(),
   };
 }
@@ -1673,6 +1998,11 @@ export async function shopAuction(
     orderNumber: order?.number ?? null,
     next: next ? { name: next.name, santim: next.santim } : null,
     checking: (await openFlags(`auction:${a.id}`)) > 0 && a.status === "checking",
+    /** Cars and houses: until then the shop can say that the winner didn't buy. */
+    sayUntil:
+      a.status === "sold" && a.heldUntil && a.heldUntil.getTime() > Date.now()
+        ? a.heldUntil.toISOString()
+        : null,
     stopReason: a.stopReason,
     now: new Date().toISOString(),
   };

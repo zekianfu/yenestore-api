@@ -24,6 +24,7 @@ import { keepOrderCosts, moneySettings } from "./money";
 import { deliveryFee } from "./manage-delivery";
 import { postBehindOrder } from "./channels";
 import { addStrike } from "./bans";
+import { heldFor } from "./deposit-wallet";
 import { noteEarnings } from "./earn";
 import { useDiscount } from "./discounts";
 import { priceLines } from "./prices";
@@ -799,6 +800,8 @@ export async function changeStatus(
           about: `order:${order.id}`,
           why,
           counts: why === "cancelled",
+          depositSantim:
+            order.source === "auction" ? await heldFor(tx, order.buyerId, `order:${order.id}`) : 0,
         });
     }
     return updated!;

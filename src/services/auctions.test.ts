@@ -25,6 +25,7 @@ import {
   createAuction,
   myAuctions,
   placeBid,
+  setAuctionRules,
   shopAuction,
   standing,
 } from "./auctions";
@@ -48,6 +49,8 @@ beforeEach(async () => {
     await makeUser({ name: "Sara Haile" }),
   ];
   await db.insert(platformStaff).values({ userId: admin.id, role: "super_admin" });
+  // The auction itself is tested here; the deposit and the hosting fee are in deposits.test.ts.
+  await setAuctionRules(admin.id, { depositPct: 0, hostFeeSantim: 0 });
   s = await makeShop("bole-mobile", owner, [{ name: "iPhone 12", priceSantim: etb(30_000), stock: 2 }]);
 });
 const call = (who: User, method: string, path: string, data?: unknown) =>

@@ -14,6 +14,10 @@ const DECIDED: Record<string, string> = {
   "bans.created_by": "a record of staff",
   "bans.lifted_by": "a record of staff",
   "bid_limits.user_id": "deleted (forgetBidder)",
+  "deposit_moves.user_id":
+    "deletion is refused while money is here; afterwards a record of money without a name",
+  "deposit_returns.user_id": "deletion is refused while one waits; afterwards kept without the phone",
+  "deposit_returns.decided_by": "a record of staff",
   "bids.user_id": "taken out of running auctions; afterwards the name reads Deleted user",
   "cheat_flags.user_id": "a record of the team",
   "cheat_flags.decided_by": "a record of staff",
@@ -36,7 +40,8 @@ const DECIDED: Record<string, string> = {
   "order_problems.closed_by": "a record of staff",
   "question_threads.buyer_id": "deleted (forgetQuestions)",
   "question_threads.seller_id": "deleted (forgetQuestions)",
-  "question_messages.author_id": "the person's own threads are deleted; an answer given for a shop is the shop's",
+  "question_messages.author_id":
+    "the person's own threads are deleted; an answer given for a shop is the shop's",
   "saved_items.user_id": "deleted",
   "strikes.user_id": "kept without the phone once it no longer counts (forgetInBans)",
   "strikes.decided_by": "a record of staff",

@@ -31,6 +31,8 @@ import { both, dayBoth, etbAm, type Both, type Say } from "../lib/say";
 import { adminPaymentLink, manageBillingLink, manageDealsLink, manageLink } from "../lib/start-param";
 import { queueMessage } from "./queue";
 import { paperExists, receiptBelongsTo } from "./storage";
+import { confirmHosting, rejectHosting } from "./auctions";
+import { depositConfirmed, depositRejected, waitingReturnCount, waitingReturns } from "./deposits";
 import { feeConfirmed, feeRejected } from "./things";
 
 // ── Settings ─────────────────────────────────────────────────
@@ -703,10 +705,11 @@ export async function refuseOwnPayment(tx: Tx, p: typeof payments.$inferSelect, 
 export async function confirmPayment(id: number, staffId: number) {
   const [k] = await db.select({ kind: payments.kind }).from(payments).where(eq(payments.id, id));
   if (k?.kind === "deal") return confirmTopPlace(id, staffId);
+  if (k?.kind === "hosting") return confirmHosting(id, staffId);
   return db.transaction(async (tx) => {
     const [p] = await tx.select().from(payments).where(eq(payments.id, id)).for("update");
     if (!p) throw new ApiError(404, "not_found", "Payment not found.");
-    if (p.kind !== "plan" && p.kind !== "thing")
+    if (p.kind !== "plan" && p.kind !== "thing" && p.kind !== "deposit")
       throw new ApiError(
         409,
         "conflict",
@@ -728,6 +731,17 @@ export async function confirmPayment(id: number, staffId: number) {
           coveredUntil: until,
           updatedAt: sql`now()`,
         })
+        .where(eq(payments.id, id));
+      await tx
+        .insert(auditLog)
+        .values({ actorUserId: staffId, action: "billing.confirm", target: `payment:${id}` });
+      return id;
+    }
+    if (p.kind === "deposit") {
+      await depositConfirmed(tx, p);
+      await tx
+        .update(payments)
+        .set({ status: "confirmed", decidedBy: staffId, decidedAt: sql`now()`, updatedAt: sql`now()` })
         .where(eq(payments.id, id));
       await tx
         .insert(auditLog)
@@ -811,10 +825,12 @@ export async function rejectPayment(id: number, staffId: number, note: string, r
   const reason = note.trim().replace(/\s+/g, " ").slice(0, 300);
   if (reason.length < 5)
     throw new ApiError(422, "validation_failed", "Write a short reason for the owner.", { note: "Needed" });
+  const [k] = await db.select({ kind: payments.kind }).from(payments).where(eq(payments.id, id));
+  if (k?.kind === "hosting") return rejectHosting(id, staffId, reason, refund);
   return db.transaction(async (tx) => {
     const [p] = await tx.select().from(payments).where(eq(payments.id, id)).for("update");
     if (!p) throw new ApiError(404, "not_found", "Payment not found.");
-    if (p.kind !== "plan" && p.kind !== "deal" && p.kind !== "thing")
+    if (p.kind !== "plan" && p.kind !== "deal" && p.kind !== "thing" && p.kind !== "deposit")
       throw new ApiError(
         409,
         "conflict",
@@ -843,6 +859,10 @@ export async function rejectPayment(id: number, staffId: number, note: string, r
     });
     if (p.kind === "thing") {
       await feeRejected(tx, p, reason, refund);
+      return id;
+    }
+    if (p.kind === "deposit") {
+      await depositRejected(tx, p, reason, refund);
       return id;
     }
     const [shop] = await tx
@@ -892,7 +912,7 @@ export async function markRefunded(id: number, staffId: number) {
       target: `payment:${id}`,
     });
     // A plan payment belongs to a shop: its owner is told the money is on its way back.
-    if (p.shopId !== null || p.kind === "thing") {
+    if (p.shopId !== null || p.kind === "thing" || p.kind === "deposit") {
       const [shop] = p.shopId
         ? await tx
             .select({ name: shops.name, code: shops.code, deletedAt: shops.deletedAt })
@@ -955,7 +975,9 @@ export async function markNotReceived(id: number, staffId: number, note: string)
         select 1 from deal_items di join deal_days dd on dd.id = di.deal_id
         where di.id = ${p.dealItemId} and (dd.cancelled_at is not null or di.status in ('declined', 'withdrawn'))
       ) as deleted`);
-    if (!gone?.deleted)
+    // A hosting fee whose auction was stopped before anyone looked at the money has no decider yet.
+    const unseen = p.kind === "hosting" && p.decidedBy === null;
+    if (!gone?.deleted && !unseen)
       throw new ApiError(
         409,
         "conflict",
@@ -996,6 +1018,13 @@ export async function markNotReceived(id: number, staffId: number, note: string)
 const dealItemName = sql<string | null>`(select pr.name from deal_items di
   join products pr on pr.shop_id = di.shop_id and pr.id = di.product_id where di.id = ${payments.dealItemId})`;
 
+/** For a hosting fee: the item in the auction. */
+const auctionItemName = sql<string | null>`(select pr.name from auctions au
+  join products pr on pr.id = au.product_id where au.id = ${payments.auctionId})`;
+/** A deposit has no shop: who sent it. */
+const senderName = sql<string | null>`(select trim(concat(u.first_name, ' ', u.last_name)) from users u
+  where u.id = ${payments.submittedBy} and ${payments.kind}::text = 'deposit')`;
+
 export type PaymentTab = "waiting" | "refund" | "done";
 const TAB_STATUSES: Record<PaymentTab, Array<Payment["status"]>> = {
   waiting: ["waiting"],
@@ -1018,8 +1047,9 @@ export async function listPayments(tab: PaymentTab) {
       applicationId: payments.applicationId,
       adId: payments.adId,
       dealItemId: payments.dealItemId,
-      itemName: dealItemName,
+      itemName: sql<string | null>`coalesce(${dealItemName}, ${auctionItemName})`,
       thingName: things.name,
+      personName: senderName,
       createdAt: payments.createdAt,
     })
     .from(payments)
@@ -1036,7 +1066,13 @@ export async function listPayments(tab: PaymentTab) {
     })
     .from(payments)
     .where(inArray(payments.status, ["waiting", "to_refund"]));
-  return { payments: rows, counts: counts! };
+  const back = await waitingReturnCount();
+  return {
+    payments: rows,
+    /** Deposits people asked back: sent from here too. */
+    returns: tab === "refund" ? await waitingReturns() : [],
+    counts: { ...counts!, refund: counts!.refund + back },
+  };
 }
 
 export async function paymentDetail(id: number) {
@@ -1046,8 +1082,9 @@ export async function paymentDetail(id: number) {
       planName: plans.name,
       shopName: shops.name,
       shopCode: shops.code,
-      itemName: dealItemName,
+      itemName: sql<string | null>`coalesce(${dealItemName}, ${auctionItemName})`,
       thingName: things.name,
+      personName: senderName,
     })
     .from(payments)
     .leftJoin(plans, eq(plans.id, payments.planId))
@@ -1064,6 +1101,7 @@ export async function paymentDetail(id: number) {
     shopCode: p.shopCode,
     itemName: p.itemName,
     thingName: p.thingName,
+    personName: p.personName,
   };
 }
 

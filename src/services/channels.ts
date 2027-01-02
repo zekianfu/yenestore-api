@@ -28,6 +28,7 @@ import {
   products,
   shopChannels,
   shopMembers,
+  payments,
   shops,
   type ChannelPostItem,
   users,
@@ -772,6 +773,22 @@ export async function postAuction(
       await queuePost(tx, c.chatId, post!.id);
     }
   });
+}
+
+/** An auction whose hosting fee was just seen: posted where the shop had chosen. Never stops the payment. */
+export async function postHosted(paymentId: number) {
+  const [a] = await db
+    .select({ id: auctions.id, postTo: auctions.postTo, by: auctions.createdBy, shop: shops })
+    .from(payments)
+    .innerJoin(auctions, eq(auctions.id, payments.auctionId))
+    .innerJoin(shops, eq(shops.id, auctions.shopId))
+    .where(and(eq(payments.id, paymentId), eq(payments.kind, "hosting"), eq(payments.status, "confirmed")));
+  if (!a || a.postTo.length === 0) return;
+  try {
+    await postAuction(a.shop, trustedShopId(a.shop.id), a.by, a.id, a.postTo);
+  } catch (err) {
+    log.warn("posting a hosted auction failed", { auction: a.id, err });
+  }
 }
 
 /** The owner's own words, sent to followers too or only here (services/follows.ts). */

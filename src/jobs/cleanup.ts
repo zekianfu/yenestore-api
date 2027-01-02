@@ -110,7 +110,7 @@ const PERSON_USED: Record<PersonPhoto, ReturnType<typeof sql>> = {
   review: sql`exists (select 1 from reviews r where r.photos @> array[k])`,
   id: sql`exists (select 1 from id_checks i where i.photo_key = k)`,
   problem: sql`exists (select 1 from order_problems q where q.photos @> array[k])`,
-  fee: sql`k in (select receipt_key from payments where thing_id is not null and receipt_key is not null)`,
+  fee: sql`k in (select receipt_key from payments where kind::text in ('thing', 'deposit') and receipt_key is not null)`,
 };
 
 async function usedKeys(folder: Folder, keys: string[], legacy: Set<string>) {

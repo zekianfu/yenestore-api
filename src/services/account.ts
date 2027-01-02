@@ -17,6 +17,7 @@
 import { forgetMember, owesGroup } from "./groups";
 import { forgetBidder, owesAuction } from "./auctions";
 import { forgetInBans } from "./bans";
+import { forgetDeposit, hasDeposit } from "./deposit-wallet";
 import { forgetInEarn } from "./earn";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../db";
@@ -154,6 +155,12 @@ export async function deleteAccount(userId: number): Promise<void> {
         "conflict",
         "You have the highest bid in an auction, or won one. You can delete your account once that is finished.",
       );
+    if (await hasDeposit(userId, tx))
+      throw new ApiError(
+        409,
+        "conflict",
+        "Your deposit is still with us. Ask for it back in My deposit first, then you can delete your account.",
+      );
     if (await owesGroup(userId, tx))
       throw new ApiError(
         409,
@@ -231,7 +238,7 @@ export async function deleteAccount(userId: number): Promise<void> {
         ),
       );
     // Receipts the kept payments pointed at (b/<shop>/… plan receipts are the shop's, not theirs).
-    const own = sql`${payments.kind}::text in ('opening', 'thing')`;
+    const own = sql`${payments.kind}::text in ('opening', 'thing', 'deposit')`;
     const oldReceipts = await tx
       .select({ key: payments.receiptKey })
       .from(payments)
@@ -259,6 +266,7 @@ export async function deleteAccount(userId: number): Promise<void> {
 
     await forgetInBans(tx, userId);
     await forgetBidder(tx, userId);
+    await forgetDeposit(tx, userId);
     await forgetMember(tx, userId);
     await tx.delete(savedItems).where(eq(savedItems.userId, userId));
     await tx.delete(dealReminders).where(eq(dealReminders.userId, userId));

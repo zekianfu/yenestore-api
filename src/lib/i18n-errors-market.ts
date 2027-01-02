@@ -180,6 +180,22 @@ export const MARKET_AM: Record<string, string> = {
   "Give the shop a day to answer first.": "መጀመሪያ ሱቁ እንዲመልስ አንድ ቀን ይስጡት።",
   "Write your explanation.": "ማብራሪያዎን ይጻፉ።",
   "Write what you decided.": "ምን እንደወሰኑ ይጻፉ።",
+  "Your deposit is still with us. Ask for it back in My deposit first, then you can delete your account.":
+    "መያዣዎ አሁንም እኛ ጋር ነው። መጀመሪያ በ«መያዣዬ» ውስጥ እንዲመለስ ይጠይቁ፤ ከዚያ መለያዎን መሰረዝ ይችላሉ።",
+  "Hosting an auction costs a fee.": "ጨረታ ማካሄድ ክፍያ አለው።",
+  "Pay a deposit first, then you can bid.": "መጀመሪያ መያዣ ይክፈሉ፤ ከዚያ ዋጋ መስጠት ይችላሉ።",
+  "We are already sending your money back. Please wait for it.": "ገንዘብዎን እየመለስን ነው። እባክዎ ይጠብቁ።",
+  "Nothing of your deposit is free right now.": "አሁን ከመያዣዎ ነፃ የሆነ ገንዘብ የለም።",
+  "A deposit is from ETB 10 to ETB 1,000,000.": "መያዣ ከ10 ብር እስከ 1,000,000 ብር ነው።",
+  "You don't have to pay any more. Open the page again.": "ከእንግዲህ መክፈል አያስፈልግዎትም። ገጹን እንደገና ይክፈቱ።",
+  "Use whole birr.": "ሙሉ ብር ያስገቡ።",
+  "The lowest price can't be under the first price.": "ዝቅተኛው ዋጋ ከመነሻ ዋጋው በታች መሆን አይችልም።",
+  "The buy now price must be above the others.": "«አሁን ይግዙ» ዋጋው ከሌሎቹ በላይ መሆን አለበት።",
+  "Choose a start in the next 30 days.": "በሚቀጥሉት 30 ቀናት ውስጥ የሚጀምርበትን ጊዜ ይምረጡ።",
+  "An auction takes at least an hour.": "ጨረታ ቢያንስ አንድ ሰዓት ይፈጃል።",
+  "It must end between 08:00 and 22:00, when people are awake.":
+    "ሰዎች በሚነቁበት ጊዜ፣ ከጠዋቱ 2:00 እስከ ምሽቱ 4:00 ባለው ጊዜ ማብቃት አለበት።",
+  "The most you'd pay can't be under your bid.": "የሚከፍሉት ከፍተኛ መጠን ከሰጡት ዋጋ በታች መሆን አይችልም።",
 };
 
 /** Sentences with a number in them (joined to AM_PATTERNS in i18n-errors.ts). */

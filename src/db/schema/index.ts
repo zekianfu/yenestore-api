@@ -1,7 +1,7 @@
 import type { PageDoc } from "../../services/shop-page";
 import { dealItems } from "./market";
 import { sql } from "drizzle-orm";
-import { questionThreads, things } from "./market";
+import { auctions, questionThreads, things } from "./market";
 import {
   type AnyPgColumn,
   bigint,
@@ -65,7 +65,15 @@ export const actorKind = pgEnum("actor_kind", ["buyer", "staff", "system", "plat
 export const outboxStatus = pgEnum("outbox_status", ["pending", "sent", "dead"]);
 export const jobStatus = pgEnum("job_status", ["pending", "running", "done", "failed"]);
 /** Paywall: the opening fee (with the application) or a plan's months (from the shop). */
-export const paymentKind = pgEnum("payment_kind", ["opening", "plan", "ad", "deal", "thing"]);
+export const paymentKind = pgEnum("payment_kind", [
+  "opening",
+  "plan",
+  "ad",
+  "deal",
+  "thing",
+  "deposit",
+  "hosting",
+]);
 export const paymentMethod = pgEnum("payment_method", ["telebirr", "bank"]);
 export const paymentStatus = pgEnum("payment_status", [
   "waiting",
@@ -994,7 +1002,7 @@ export const auditLog = pgTable(
 
 /** Plans shops pay for (prices set by the super admin). Hidden plans stay on shops already on them. */
 /** Tools a plan can include; the team can also make each one free for every shop. */
-export const PAID_TOOLS = ["group", "deals", "earn", "wholesale", "auction"] as const;
+export const PAID_TOOLS = ["group", "deals", "earn", "wholesale"] as const;
 export type PaidTool = (typeof PAID_TOOLS)[number];
 export const plans = pgTable("plans", {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
@@ -1043,6 +1051,8 @@ export const payments = pgTable(
     dealItemId: integer().references((): AnyPgColumn => dealItems.id),
     /** For a paid place in "Sell one thing": the thing. There is no shop. */
     thingId: integer().references((): AnyPgColumn => things.id),
+    /** For a hosting fee: the auction. For a bidding deposit: where the person came from, if anywhere. */
+    auctionId: integer().references((): AnyPgColumn => auctions.id),
     months: smallint(),
     amountSantim: bigint({ mode: "number" }).notNull(),
     method: paymentMethod().notNull(),
@@ -1076,10 +1086,12 @@ export const payments = pgTable(
     index("payments_ad_idx").on(t.adId),
     index("payments_deal_item_idx").on(t.dealItemId),
     index("payments_thing_idx").on(t.thingId),
+    index("payments_auction_idx").on(t.auctionId),
+    index("payments_sender_idx").on(t.submittedBy),
     check(
       "payments_kind_target",
       // kind::text: the 'ad' value is added in the same migration, so it can't be used as the type yet.
-      sql`(${t.kind} = 'opening' and ${t.applicationId} is not null) or (${t.kind} = 'plan' and ${t.shopId} is not null and ${t.planId} is not null and ${t.months} > 0) or (${t.kind}::text = 'ad' and ${t.shopId} is not null and ${t.adId} is not null) or (${t.kind}::text = 'deal' and ${t.shopId} is not null and ${t.dealItemId} is not null) or (${t.kind}::text = 'thing' and ${t.thingId} is not null)`,
+      sql`(${t.kind} = 'opening' and ${t.applicationId} is not null) or (${t.kind} = 'plan' and ${t.shopId} is not null and ${t.planId} is not null and ${t.months} > 0) or (${t.kind}::text = 'ad' and ${t.shopId} is not null and ${t.adId} is not null) or (${t.kind}::text = 'deal' and ${t.shopId} is not null and ${t.dealItemId} is not null) or (${t.kind}::text = 'thing' and ${t.thingId} is not null) or (${t.kind}::text = 'deposit' and ${t.shopId} is null) or (${t.kind}::text = 'hosting' and ${t.shopId} is not null and ${t.auctionId} is not null)`,
     ),
   ],
 );

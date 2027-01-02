@@ -22,12 +22,21 @@ import {
   offerNext,
   placeBid,
   platformStop,
+  saidBought,
   setAuctionRules,
   shopAuction,
   shopAuctions,
   stopAuction,
 } from "../services/auctions";
 import { postAuction } from "../services/channels";
+import {
+  askDepositBack,
+  createDepositUpload,
+  decideReturn,
+  myDeposit,
+  returnDetail,
+  submitDeposit,
+} from "../services/deposits";
 import {
   groupView,
   joinGroup,
@@ -124,6 +133,64 @@ r.post("/auctions/:id/finish", async (c) => {
   );
 });
 
+// ── The deposit to bid ───────────────────────────────────────
+
+r.get("/deposit", async (c) => c.json(await myDeposit(c.get("user"))));
+r.post("/deposit/receipt", async (c) => {
+  const user = c.get("user");
+  await calm(user.id, "deposit-photo", 12);
+  const { contentType } = await body(
+    c,
+    z.object({ contentType: z.enum(["image/jpeg", "image/png", "image/webp"]) }),
+  );
+  return c.json(await createDepositUpload(user, contentType));
+});
+r.post("/deposit", async (c) => {
+  const user = c.get("user");
+  await calm(user.id, "deposit", 12);
+  await submitDeposit(
+    user,
+    await body(
+      c,
+      z.object({
+        amountSantim: santim,
+        method: z.enum(["telebirr", "bank"]),
+        reference: z.string().max(60),
+        receiptKey: z.string().max(120),
+        auctionId: z
+          .string()
+          .regex(/^[A-Za-z0-9]{10}$/)
+          .nullable()
+          .default(null),
+      }),
+    ),
+  );
+  return c.json(await myDeposit(user), 201);
+});
+r.post("/deposit/back", async (c) => {
+  const user = c.get("user");
+  await calm(user.id, "deposit-back", 12);
+  await askDepositBack(user);
+  return c.json(await myDeposit(user));
+});
+r.get("/admin/deposit-returns/:id", async (c) => {
+  await requirePlatform(c.get("user").id, ["super_admin", "reviewer"]);
+  return c.json(await returnDetail(idParam(c)));
+});
+r.post("/admin/deposit-returns/:id", async (c) => {
+  const user = c.get("user");
+  await requirePlatform(user.id, ["super_admin", "reviewer"]);
+  const answer = await body(
+    c,
+    z.union([
+      z.object({ sent: z.literal(true), reference: z.string().max(60) }),
+      z.object({ sent: z.literal(false), note: z.string().max(600) }),
+    ]),
+  );
+  await decideReturn(user.id, idParam(c), answer);
+  return c.json(await returnDetail(idParam(c)));
+});
+
 // ── Auctions, for the shop ───────────────────────────────────
 
 r.get("/manage/:code/auctions", async (c) => {
@@ -146,13 +213,23 @@ r.post("/manage/:code/auctions", async (c) => {
       startsAt: z.iso.datetime({ offset: true }).nullable().default(null),
       endsAt: z.iso.datetime({ offset: true }),
       channels: z.array(positiveInt).max(10).default([]),
+      fee: z
+        .object({
+          method: z.enum(["telebirr", "bank"]),
+          reference: z.string().max(60),
+          receiptKey: z.string().max(120),
+          amountSantim: santim,
+        })
+        .nullable()
+        .default(null),
     }),
   );
   const a = await createAuction(shop, shopId, user.id, input);
   // The auction stands even when its post can't be made; the page says so.
   let posted: string | null = null;
   try {
-    await postAuction(shop, shopId, user.id, a.id, input.channels);
+    // An auction that waits for its fee is posted when it starts.
+    if (a.status === "open") await postAuction(shop, shopId, user.id, a.id, input.channels);
   } catch (err) {
     if (!(err instanceof ApiError)) throw err;
     posted = err.message;
@@ -175,6 +252,12 @@ r.post("/manage/:code/auctions/:id/stop", async (c) => {
   const user = c.get("user");
   const { shopId } = await requireMember(user.id, codeOf(c), EDITORS);
   await stopAuction(shopId, user.id, idParam(c), (await body(c, reason)).reason);
+  return c.json({ ok: true });
+});
+r.post("/manage/:code/auctions/:id/bought", async (c) => {
+  const user = c.get("user");
+  const { shopId } = await requireMember(user.id, codeOf(c), EDITORS);
+  await saidBought(shopId, user.id, idParam(c), (await body(c, z.object({ bought: z.boolean() }))).bought);
   return c.json({ ok: true });
 });
 r.post("/manage/:code/auctions/:id/offer", async (c) => {
@@ -201,7 +284,13 @@ r.put("/admin/auctions/rules", async (c) => {
   await requirePlatform(user.id, ["super_admin"]);
   const input = await body(
     c,
-    z.object({ maxDays: z.number().int().optional(), finishHours: z.number().int().optional() }),
+    z.object({
+      maxDays: z.number().int().optional(),
+      finishHours: z.number().int().optional(),
+      depositPct: z.number().int().optional(),
+      hostFeeSantim: z.number().int().optional(),
+      freeVerified: z.boolean().optional(),
+    }),
   );
   return c.json({ rules: await setAuctionRules(user.id, input) });
 });

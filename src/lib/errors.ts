@@ -22,6 +22,7 @@ export type ErrorCode =
   | "blocked"
   | "banned"
   | "phone_required"
+  | "deposit_needed"
   | "invalid_transition"
   | "storage_off"
   | "stock_held"

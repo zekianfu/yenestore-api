@@ -31,6 +31,7 @@
  *   admin_d12               the items sent for Deals day 12 (from the staff alert)
  *   alerts | alerts_12      the buyer's item alerts, or one of them (from an alert message)
  *   thing_p8K3fQ            something a person sells without a shop; sell: the person's own ones
+ *   deposit                 the person's deposit to bid; admin_v12: one to send back (2 Jan)
  *   question_12             one question and its answers, for either side
  *   admin_t12 | admin_c12   a thing to check, an order problem to look at (staff alerts)
  *
@@ -76,9 +77,11 @@ export type Entry =
       dealId?: number;
       thingId?: number;
       problemId?: number;
+      returnId?: number;
     }
   | { kind: "thing"; thingId: string }
   | { kind: "sell" }
+  | { kind: "deposit" }
   | { kind: "question"; questionId: number }
   | { kind: "staffJoin"; token: string }
   | { kind: "join"; token: string }
@@ -130,6 +133,8 @@ const RESERVED = new Set([
   "sell",
   "question",
   "questions",
+  // The deposit to bid (services/deposits.ts).
+  "deposit",
 ]);
 
 export function isValidShopCode(code: string): boolean {
@@ -170,8 +175,12 @@ export function parseStartParam(raw: string | undefined): Entry {
     if (p) return { kind: "admin", paymentId: Number(p[1]) };
     const d = parts.length === 2 ? /^d([1-9]\d{0,8})$/.exec(parts[1]!) : null;
     if (d) return { kind: "admin", dealId: Number(d[1]) };
-    const t = parts.length === 2 ? /^([tc])([1-9]\d{0,8})$/.exec(parts[1]!) : null;
-    if (t) return { kind: "admin", [t[1] === "t" ? "thingId" : "problemId"]: Number(t[2]) };
+    const t = parts.length === 2 ? /^([tcv])([1-9]\d{0,8})$/.exec(parts[1]!) : null;
+    if (t)
+      return {
+        kind: "admin",
+        [t[1] === "t" ? "thingId" : t[1] === "c" ? "problemId" : "returnId"]: Number(t[2]),
+      };
     const a = parts.length === 2 ? /^a([1-9]\d{0,8})$/.exec(parts[1]!) : null;
     return a ? { kind: "admin", adId: Number(a[1]) } : { kind: "unknown" };
   }
@@ -388,6 +397,12 @@ export function thingLink(bot: string, publicId: string): string {
 }
 export function sellLink(bot: string): string {
   return `https://t.me/${bot}?startapp=sell`;
+}
+export function depositLink(bot: string): string {
+  return `https://t.me/${bot}?startapp=deposit`;
+}
+export function adminReturnLink(bot: string, returnId: number): string {
+  return `https://t.me/${bot}?startapp=admin_v${returnId}`;
 }
 export function questionLink(bot: string, threadId: number): string {
   return `https://t.me/${bot}?startapp=question_${threadId}`;

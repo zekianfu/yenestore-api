@@ -21,8 +21,9 @@ import {
   timestamp,
   uniqueIndex,
   varchar,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
-import { orders, products, shops, users, variants } from "./index";
+import { orders, payments, products, shops, users, variants } from "./index";
 
 const ts = () => timestamp({ withTimezone: true });
 const createdAt = () => ts().notNull().defaultNow();
@@ -457,6 +458,9 @@ export const strikes = pgTable(
     status: varchar({ length: 10 }).notNull(),
     /** Why, for the team: no_order, cancelled, refused, no_answer. */
     why: varchar({ length: 16 }).notNull(),
+    /** What they had put down for it. held: a person decides. lost: Yene Store keeps it. back: theirs again. */
+    depositSantim: santim().notNull().default(0),
+    depositState: varchar({ length: 4 }).$type<"held" | "lost" | "back">(),
     banId: integer().references(() => bans.id),
     decidedBy: person().references(() => users.id),
     decidedAt: ts(),
@@ -468,6 +472,10 @@ export const strikes = pgTable(
     index("strikes_status_idx").on(t.status, t.id),
     index("strikes_shop_idx").on(t.shopId),
     check("strikes_status", sql`${t.status} in ('counts', 'waiting', 'dismissed')`),
+    check(
+      "strikes_deposit",
+      sql`${t.depositState} is null or (${t.depositState} in ('held', 'lost', 'back') and ${t.depositSantim} > 0)`,
+    ),
   ],
 );
 
@@ -505,9 +513,19 @@ export const cheatFlags = pgTable(
  * One piece of one version, put aside while the auction runs (services/auctions.ts).
  *
  * open → (checking) → won → sold, or lapsed when the winner didn't buy, then won again by the next
- * person or unsold. stopped: by the shop or Yene Store.
+ * person or unsold. stopped: by the shop or Yene Store. paying: waits until the team has seen the
+ * hosting fee (services/deposits.ts), and nobody but the shop sees it until then.
  */
-export const AUCTION_STATUS = ["open", "checking", "won", "sold", "lapsed", "unsold", "stopped"] as const;
+export const AUCTION_STATUS = [
+  "paying",
+  "open",
+  "checking",
+  "won",
+  "sold",
+  "lapsed",
+  "unsold",
+  "stopped",
+] as const;
 export type AuctionStatus = (typeof AUCTION_STATUS)[number];
 export const auctions = pgTable(
   "auctions",
@@ -549,6 +567,12 @@ export const auctions = pgTable(
     stoppedBy: varchar({ length: 8 }).$type<"shop" | "platform" | "system">(),
     /** The team wants to look first: the result waits for them, at most a day. */
     checkUntil: ts(),
+    /** The deposit each bid needs, in percent, as it was when the auction was made. 0 = none. */
+    depositPct: smallint().notNull().default(0),
+    /** Where to post it once the hosting fee is seen: channel ids. */
+    postTo: integer().array().notNull().default([]),
+    /** A shop that takes no orders (cars) has until then to say the winner didn't buy. */
+    heldUntil: ts(),
     createdBy: person()
       .notNull()
       .references(() => users.id),
@@ -564,20 +588,22 @@ export const auctions = pgTable(
     index("auctions_shop_idx").on(t.shopId, t.id),
     index("auctions_due_idx").on(t.status, t.endsAt),
     index("auctions_winner_idx").on(t.winnerId),
+    index("auctions_leader_idx").on(t.leaderId),
     index("auctions_product_idx").on(t.productId),
     // One auction at a time for a version: two would share its pieces and confuse buyers.
     uniqueIndex("auctions_one_open")
       .on(t.variantId)
-      .where(sql`${t.status} in ('open', 'checking', 'won', 'lapsed')`),
+      .where(sql`${t.status} in ('paying', 'open', 'checking', 'won', 'lapsed')`),
     check(
       "auctions_status",
-      sql`${t.status} in ('open', 'checking', 'won', 'sold', 'lapsed', 'unsold', 'stopped')`,
+      sql`${t.status} in ('paying', 'open', 'checking', 'won', 'sold', 'lapsed', 'unsold', 'stopped')`,
     ),
     check(
       "auctions_prices",
       sql`${t.firstSantim} > 0 and ${t.stepSantim} > 0 and (${t.reserveSantim} is null or ${t.reserveSantim} >= ${t.firstSantim}) and (${t.buyNowSantim} is null or ${t.buyNowSantim} > ${t.firstSantim})`,
     ),
     check("auctions_time", sql`${t.endsAt} > ${t.startsAt}`),
+    check("auctions_deposit", sql`${t.depositPct} between 0 and 50`),
   ],
 );
 
@@ -623,6 +649,70 @@ export const bidLimits = pgTable(
     setAt: createdAt(),
   },
   (t) => [primaryKey({ columns: [t.auctionId, t.userId] }), index("bid_limits_user_idx").on(t.userId)],
+);
+
+// ── The deposit to bid ───────────────────────────────────────
+
+/**
+ * Every change of a person's deposit (services/deposits.ts). What they have is the sum; what of it is
+ * in use follows from their bids and wins, so the two can't drift apart. Nothing here is ever changed.
+ */
+export const depositMoves = pgTable(
+  "deposit_moves",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: person()
+      .notNull()
+      .references(() => users.id),
+    /** paid: the team saw the money. back: asked for it. kept: it couldn't be sent, so it is here again. lost: won and didn't buy. */
+    kind: varchar({ length: 4 }).$type<"paid" | "back" | "kept" | "lost">().notNull(),
+    /** More is above zero, less is below. */
+    santim: santim().notNull(),
+    paymentId: integer()
+      .unique()
+      .references((): AnyPgColumn => payments.id),
+    returnId: integer().references((): AnyPgColumn => depositReturns.id),
+    strikeId: integer()
+      .unique()
+      .references((): AnyPgColumn => strikes.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("deposit_moves_user_idx").on(t.userId, t.id),
+    uniqueIndex("deposit_moves_return_once").on(t.returnId, t.kind),
+    check(
+      "deposit_moves_kind",
+      sql`(${t.kind} = 'paid' and ${t.santim} > 0 and ${t.paymentId} is not null) or (${t.kind} = 'back' and ${t.santim} < 0 and ${t.returnId} is not null) or (${t.kind} = 'kept' and ${t.santim} > 0 and ${t.returnId} is not null) or (${t.kind} = 'lost' and ${t.santim} < 0 and ${t.strikeId} is not null)`,
+    ),
+  ],
+);
+
+/** "Send my money back": it leaves the deposit at once, and a person from the team sends it. */
+export const depositReturns = pgTable(
+  "deposit_returns",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: person()
+      .notNull()
+      .references(() => users.id),
+    /** Their checked number when they asked: where the money goes. */
+    phone: varchar({ length: 16 }),
+    santim: santim().notNull(),
+    status: varchar({ length: 7 }).$type<"waiting" | "sent" | "failed">().notNull().default("waiting"),
+    /** The transaction number of the money sent. */
+    reference: varchar({ length: 40 }),
+    note: varchar({ length: 300 }),
+    decidedBy: person().references(() => users.id),
+    decidedAt: ts(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("deposit_returns_one")
+      .on(t.userId)
+      .where(sql`${t.status} = 'waiting'`),
+    index("deposit_returns_status_idx").on(t.status, t.id),
+    check("deposit_returns_status", sql`${t.status} in ('waiting', 'sent', 'failed') and ${t.santim} > 0`),
+  ],
 );
 
 // ── Buy together ─────────────────────────────────────────────

@@ -1,5 +1,5 @@
 -- Plans that cost something include the new paid tools; the super admin can change each plan.
-UPDATE "plans" SET "tools" = '{group,deals,earn,wholesale,auction}' WHERE "monthly_santim" > 0;--> statement-breakpoint
+UPDATE "plans" SET "tools" = '{group,deals,earn,wholesale}' WHERE "monthly_santim" > 0;--> statement-breakpoint
 -- Every price from now on, and the one each version has today.
 CREATE FUNCTION keep_variant_price() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

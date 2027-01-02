@@ -317,7 +317,7 @@ export const PERSON_PHOTOS = {
   review: { letter: "r", open: true },
   id: { letter: "i", open: false },
   problem: { letter: "q", open: false },
-  /** The receipt of a paid place for a thing. */
+  /** The receipt of what a person paid: a place for a thing, or a deposit to bid. */
   fee: { letter: "f", open: false },
 } as const;
 export type PersonPhoto = keyof typeof PERSON_PHOTOS;

@@ -26,6 +26,7 @@ import {
   noteAuctionVisit,
   noteVisit,
   postFollow,
+  postHosted,
   postItem,
   startConnect,
 } from "../services/channels";
@@ -2683,6 +2684,7 @@ v1.post("/admin/payments/:id/confirm", async (c) => {
   await requirePlatform(user.id, CHECKERS);
   const id = paymentIdParam(c);
   await confirmPayment(id, user.id);
+  await postHosted(id);
   return c.json(await paymentDetail(id));
 });
 

@@ -21,6 +21,11 @@ function fixedMessages(): string[] {
     const text = readFileSync(f, "utf8");
     for (const m of text.matchAll(/new ApiError\(\s*\d+,\s*"[a-z_]+",\s*"((?:[^"\\]|\\.)*)"/g))
       found.add(m[1]!);
+    // The short helpers for form messages: wrong("field", "…"), invalid("…", "field"), bad("…").
+    for (const m of text.matchAll(
+      /\b(?:wrong|invalid|bad)\(\s*(?:"[a-zA-Z.]+",\s*)?"([A-Z](?:[^"\\]|\\.)* (?:[^"\\]|\\.)*)"/g,
+    ))
+      found.add(m[1]!);
   }
   return [...found];
 }
