@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { homeLink, isValidShopCode, parseStartParam, productLink, sharedLink } from "./start-param";
+import {
+  adminReturnLink,
+  depositLink,
+  homeLink,
+  isValidShopCode,
+  parseStartParam,
+  productLink,
+  sharedLink,
+} from "./start-param";
 
 describe("Yene Store's own link", () => {
   it("is Telegram's main Mini App link, and opening it lands on the marketplace home", () => {
@@ -41,6 +49,11 @@ describe("parseStartParam", () => {
     expect(parseStartParam("admin_d12")).toEqual({ kind: "admin", dealId: 12 });
     for (const bad of ["bole_pAbC234_e", "bole_pAbC234_eabc", "admin_d0", "deals_1"])
       expect(parseStartParam(bad), bad).toEqual({ kind: "unknown" });
+    // The bot's own buttons must open what they say (the deposit to bid, and one to send back).
+    const start = (link: string) => parseStartParam(link.split("startapp=")[1]);
+    expect(start(depositLink("y"))).toEqual({ kind: "deposit" });
+    expect(start(adminReturnLink("y", 12))).toEqual({ kind: "admin", returnId: 12 });
+    expect(isValidShopCode("deposit")).toBe(false);
     expect(isValidShopCode("deals")).toBe(false);
     expect(parseStartParam("manage")).toEqual({ kind: "manage" });
     expect(parseStartParam("manage_bole")).toEqual({ kind: "manage", code: "bole" });

@@ -331,6 +331,7 @@ import {
   markRefunded,
   MONTH_CHOICES,
   paymentDetail,
+  paymentsToCheck,
   paymentReceiptKey,
   payMethods,
   rejectPayment,
@@ -2144,17 +2145,29 @@ const noteBody = z.object({ note: z.string().trim().min(5, "Write at least a few
 
 v1.get("/admin/dashboard", async (c) => {
   await requirePlatform(c.get("user").id, ALL_STAFF);
-  const [d, openReports, badgeRequests, stuck, toDecide, dealItems, things, problems] = await Promise.all([
-    dashboard(),
-    openReportCount(),
-    pendingVerifyCount(),
-    stuckCount(),
-    decideCount(),
-    dealsToCheck(),
-    thingsToCheck(),
-    teamProblemCount(),
-  ]);
-  return c.json({ ...d, openReports, badgeRequests, stuck, toDecide, dealItems, things, problems });
+  const [d, openReports, badgeRequests, stuck, toDecide, dealItems, things, problems, payments] =
+    await Promise.all([
+      dashboard(),
+      openReportCount(),
+      pendingVerifyCount(),
+      stuckCount(),
+      decideCount(),
+      dealsToCheck(),
+      thingsToCheck(),
+      teamProblemCount(),
+      paymentsToCheck(),
+    ]);
+  return c.json({
+    ...d,
+    openReports,
+    badgeRequests,
+    stuck,
+    toDecide,
+    dealItems,
+    things,
+    problems,
+    payments,
+  });
 });
 
 const shopFilter = z.enum(["all", "setup", "open", "paused", "closed"]);

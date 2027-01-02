@@ -164,6 +164,7 @@ export function parseStartParam(raw: string | undefined): Entry {
   if (raw === "deals") return { kind: "deals" };
   if (raw === "earnings") return { kind: "earnings" };
   if (raw === "sell") return { kind: "sell" };
+  if (raw === "deposit") return { kind: "deposit" };
 
   const parts = raw.split("_");
   if (parts[0] === "admin") {

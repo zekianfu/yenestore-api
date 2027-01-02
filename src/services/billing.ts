@@ -1075,6 +1075,14 @@ export async function listPayments(tab: PaymentTab) {
   };
 }
 
+/** For the team's first page: payments to check, and deposits to send back. */
+export async function paymentsToCheck(): Promise<number> {
+  const [r] = await db.execute<{ n: number }>(
+    sql`select count(*)::int as n from payments where status = 'waiting'`,
+  );
+  return r!.n + (await waitingReturnCount());
+}
+
 export async function paymentDetail(id: number) {
   const [p] = await db
     .select({
