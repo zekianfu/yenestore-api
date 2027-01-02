@@ -12,7 +12,7 @@ import { both, pick, type Lang } from "../lib/say";
 import { homeLink } from "../lib/start-param";
 import { errorIn } from "../lib/i18n-errors";
 import { find, NOTHING_CHOSEN } from "../services/find";
-import { lookOf, photoSearchOn } from "../services/photo-search";
+import { countLook, lookOf, photoSearchOn } from "../services/photo-search";
 import { shareImageUrl } from "../services/share";
 import { listed } from "./find";
 import { photoFromTelegram } from "./photo";
@@ -21,7 +21,7 @@ const SHOWN = 5;
 /** Big enough to look at; Telegram has each photo in several sizes. */
 const SIDE = 300;
 /** Photos being fetched and looked at now, of everyone together. */
-const MOST_AT_ONCE = 4;
+const MOST_AT_ONCE = 2;
 let now = 0;
 
 function smallest(m: Message): string | null {
@@ -56,10 +56,11 @@ async function answer(ctx: Context, file: string, lang: Lang) {
     return say(errorIn(lang, "Photo search can't answer right now. Please try again in a minute."));
   now++;
   try {
+    await countLook(ctx.from!.id);
     await ctx.replyWithChatAction("typing").catch(() => {});
-    const photo = await photoFromTelegram(ctx.api, file);
+    const photo = await photoFromTelegram(ctx.api, file).catch(() => null);
     if (!photo) return await say(errorIn(lang, "This photo can't be read. Please try another one."));
-    const { v, category } = await lookOf(ctx.from!.id, photo);
+    const { v, category } = await lookOf(photo);
     const r = await find({
       q: "",
       v,

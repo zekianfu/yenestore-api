@@ -202,6 +202,57 @@ describe("search with a photo", () => {
     expect((await call(buyer, `/find?v=${v}`)).body.total).toBe(0);
   });
 
+  it("isn't thrown off by what can't be shown: a closed shop's twin of the photo", async () => {
+    await photoOf("Blue leather bag", "#602020");
+    await on();
+    // Alike, but less than half as much as the twin is.
+    const twin = await idOf("Brick tote bag");
+    const far = await idOf("Blue leather bag");
+    const { v } = (await ask(buyer, COLOURS.red!)).body;
+    const numbers = new Int8Array(Buffer.from(v, "base64url"));
+    model.has.clear();
+    model.has.set(twin, numbers);
+    const less = new Int8Array(384);
+    less[0] = 40;
+    less[1] = 110;
+    model.has.set(far, less);
+    forgetAnswers();
+    await sweep();
+    model.has.set(far, less);
+    model.has.set(twin, numbers);
+    model.has.delete(await idOf("Red leather bag"));
+    expect(names(await call(buyer, `/find?v=${v}`))).toEqual(["Brick tote bag"]);
+    forgetAnswers();
+    await sweep();
+    model.has.set(far, less);
+    model.has.set(twin, numbers);
+    model.has.delete(await idOf("Red leather bag"));
+    await db.update(shops).set({ status: "closed" }).where(eq(shops.id, B.shopId));
+    expect(names(await call(buyer, `/find?v=${v}`))).toEqual(["Blue leather bag"]);
+  });
+
+  it("shows the camera only once it knows the shops' photos", async () => {
+    await setSwitch(admin.id, "photo_search", true, null);
+    await sweep();
+    expect(model.ready).toBe(true);
+    expect((await call(buyer, "/find/photo")).body).toEqual({ on: false });
+    expect((await ask(buyer, COLOURS.red!)).status).toBe(503);
+    await sweep();
+    expect((await call(buyer, "/find/photo")).body).toEqual({ on: true });
+    // Started anew: it knows nothing until it is told again.
+    model.has.clear();
+    model.life++;
+    expect((await ask(buyer, COLOURS.red!)).status).toBe(503);
+  });
+
+  it("takes no big picture from the app, however small its file", async () => {
+    await on();
+    const big = await sharp({ create: { width: 3000, height: 3000, channels: 3, background: "#f00" } })
+      .webp()
+      .toBuffer();
+    expect((await call(buyer, "/find/photo", { photo: big.toString("base64") })).status).toBe(422);
+  });
+
   it("says so when it is no photo, too big, too many, or it has no time", async () => {
     await on();
     const say = async (photo: string) => {
@@ -257,6 +308,22 @@ describe("the shops' photos", () => {
     await db.execute(sql`update product_looks set updated_at = now() - interval '25 hours'`);
     expect(await sweep()).toBe(2);
     expect(model.has.size).toBe(2);
+  });
+
+  it("are not given up for a day when the storage doesn't answer", async () => {
+    await setSwitch(admin.id, "photo_search", true, null);
+    await sweep();
+    const down = () =>
+      photoSweep(
+        () => false,
+        async () => {
+          throw new Error("storage");
+        },
+      );
+    expect(await down()).toBe(0);
+    expect(await db.select().from(productLooks)).toEqual([]);
+    expect((await call(buyer, "/find/photo")).body).toEqual({ on: false });
+    expect(await sweep()).toBe(3);
   });
 
   it("are told again to a model that started anew", async () => {

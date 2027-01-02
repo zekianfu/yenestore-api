@@ -20,6 +20,8 @@ const MODEL_BYTES = 24_451_943;
 const ROOM_NEEDED = 350 * 1024 * 1024;
 const ANSWER_WITHIN_MS = 15_000;
 const START_WITHIN_MS = 60_000;
+/** Stopping sooner than this after it started counts as a failure, like not starting. */
+const HEALTHY_MS = 10 * 60_000;
 /** More people than this at once are asked to try again. */
 const MOST_WAITING = 8;
 
@@ -111,6 +113,7 @@ async function start() {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
   const mine: Running = { process: child, ready: false, asked: new Map() };
+  let since = 0;
   running = mine;
   life += 1;
   await new Promise<void>((resolve, reject) => {
@@ -119,6 +122,7 @@ async function start() {
       if (a.n === 0) {
         clearTimeout(slow);
         mine.ready = true;
+        since = Date.now();
         resolve();
         return;
       }
@@ -137,8 +141,10 @@ async function start() {
         // Nobody asked it to stop: a moment's rest, then the next round starts it again.
         running = null;
         if (wasReady) {
-          notBefore = Date.now() + 60_000;
-          log.warn("photo process stopped by itself", { why });
+          failures = Date.now() - since > HEALTHY_MS ? 1 : failures + 1;
+          const minutes = Math.min(60, 2 ** (failures - 1));
+          notBefore = Date.now() + minutes * 60_000;
+          log.warn("photo process stopped by itself", { why, tryAgainInMinutes: minutes });
         }
       }
       reject(new Error(`photo process stopped: ${why}`));
@@ -146,7 +152,6 @@ async function start() {
     child.on("error", (err) => gone(err.message));
     child.on("exit", (code, signal) => gone(signal ?? String(code)));
   });
-  failures = 0;
 }
 
 export function stopModel() {
@@ -175,11 +180,13 @@ export async function askModel(what: Question): Promise<Answer | null> {
   try {
     return await new Promise<Answer>((done, failed) => {
       r.asked.set(n, { done, failed });
+      // It answers one at a time: those before this one have their time too.
+      const within = ANSWER_WITHIN_MS * r.asked.size;
       slow = setTimeout(() => {
         // It is stuck, and so would be everything asked after this.
         r.process.kill("SIGKILL");
         failed(new Error("took too long"));
-      }, ANSWER_WITHIN_MS);
+      }, within);
       r.process.send({ ...what, n } as Ask, (err) => err && failed(err));
     });
   } catch (err) {

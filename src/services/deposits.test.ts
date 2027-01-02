@@ -10,8 +10,10 @@ import {
   outbox,
   payments,
   platformStaff,
+  products,
   shops,
   strikes,
+  variantStock,
 } from "../db/schema";
 import { bearer, makeShop, makeUser, resetDb, stockOf, type TestShop } from "../test/fixtures";
 import { marketSweep } from "../jobs/market";
@@ -20,7 +22,7 @@ import { auctionView, createAuction, movedEnd, placeBid, setAuctionRules } from 
 import { addBan, toDecide } from "./bans";
 import { setBilling } from "./billing";
 import { coveredBy, depositFor, walletOf } from "./deposit-wallet";
-import { clearSwitchCache } from "./switches";
+import { clearSwitchCache, setSwitch } from "./switches";
 import { pauseShop } from "./manage-pause";
 import type { User } from "./users";
 
@@ -87,6 +89,7 @@ const input = (over: object = {}) => ({
 const start = (over: object = {}) => createAuction(s.shop, s.shopId, owner.id, input(over));
 const bid = (who: User, id: string, amount: number, max: number | null = null) =>
   placeBid(who, id, { amountSantim: etb(amount), maxSantim: max === null ? null : etb(max), sure: true });
+const inHours = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
 const personReceipt = (who: User) => {
   const key = `${personFolder("fee", who.id)}${crypto.randomUUID()}.jpg`;
   uploaded.add(key);
@@ -579,6 +582,51 @@ describe("who can host", () => {
     expect((await row(r.body.number)).status).toBe("paying");
     expect(await db.select().from(payments)).toMatchObject([{ amountSantim: etb(200), status: "waiting" }]);
     expect(await told(checker)).toContain("The fee is 300 ETB now");
+  });
+
+  it("shows the team what the fee is now", async () => {
+    await unverified();
+    await setAuctionRules(admin.id, { hostFeeSantim: etb(300) });
+    await host({ fee: fee() });
+    const [p] = await db.select().from(payments);
+    expect((await call(checker, "GET", `/admin/payments/${p!.id}`)).body).toMatchObject({
+      amountSantim: etb(200),
+      feeNowSantim: etb(300),
+    });
+  });
+
+  it("never loses a fee that was sent: what became impossible is written down to send back", async () => {
+    await unverified();
+    const back = async (reason: string) => {
+      const r = await host({ fee: fee() });
+      expect(r.status).toBe(201);
+      expect(await row(r.body.number)).toMatchObject({ status: "stopped", stopReason: reason });
+      const p = await lastPayment();
+      expect(p).toMatchObject({ kind: "hosting", status: "to_refund", note: reason });
+      expect(p.auctionId).toBe(r.body.number);
+    };
+    await db.update(variantStock).set({ onHand: 0 });
+    await back("None of this item is free. Check the stock.");
+    expect(await stockOf(s.variants[0]!)).toEqual({ onHand: 0, held: 0 });
+    await db.update(variantStock).set({ onHand: 5 });
+    await db.update(products).set({ platformHiddenAt: new Date() });
+    await back("Buyers can't see this item, so it can't be auctioned.");
+    await db.update(products).set({ platformHiddenAt: null });
+    await setSwitch(admin.id, "auctions", false, null);
+    await back("Auctions are paused for now. Please try again later.");
+    expect(await told(owner)).toContain("This auction can't start");
+    expect(await told(checker)).toContain("Check that it arrived, then send it back");
+    expect(await stockOf(s.variants[0]!)).toEqual({ onHand: 5, held: 0 });
+  });
+
+  it("doesn't count the minutes it took to pay against the shop", async () => {
+    await unverified();
+    const r = await host({ fee: fee(), endsAt: inHours(0.7) });
+    // Only the hours of the day are still looked at.
+    if (r.status === 422) return expect(r.body.error.message).toContain("between 08:00 and 22:00");
+    const a = await row(r.body.number);
+    expect(a.status).toBe("paying");
+    expect(a.endsAt.getTime() - a.startsAt.getTime()).toBe(3600_000);
   });
 
   it("looks at an auction before the shop pays for it, and keeps nothing of that", async () => {

@@ -153,6 +153,55 @@ export async function keepPost(
   });
 }
 
+/**
+ * A channel's post was changed. Not read yet: the new words are read. In the list and not looked at:
+ * the item is read again. What the shop saved, or put on sale, stays as the shop has it.
+ */
+export async function editedPost(m: Arrived): Promise<void> {
+  if (m.ours) return;
+  const words = cutText(m.words, MAX_WORDS);
+  await db.transaction(async (tx) => {
+    const [had] = await tx
+      .select()
+      .from(postMessages)
+      .where(and(eq(postMessages.chatId, m.chatId), eq(postMessages.messageId, m.messageId)))
+      .for("update");
+    if (!had || had.ours) return;
+    if (!had.read) {
+      await tx
+        .update(postMessages)
+        .set({ words, struck: m.struck.length ? m.struck : null })
+        .where(eq(postMessages.id, had.id));
+      return;
+    }
+    if (had.itemId === null || !words) return;
+    const [item] = await tx
+      .select()
+      .from(postItems)
+      .where(and(eq(postItems.id, had.itemId), eq(postItems.status, "waiting"), eq(postItems.checked, false)))
+      .for("update");
+    // One of an album's other photos got words, or only a photo was changed.
+    if (!item || item.words === words) return;
+    const shopId = trustedShopId(item.shopId);
+    const [shop] = await tx.select({ type: shops.type }).from(shops).where(eq(shops.id, shopId));
+    const r = readPost(words, m.struck);
+    await tx
+      .update(postItems)
+      .set({
+        words,
+        marks: r.marks,
+        name: r.name,
+        priceSantim: r.priceSantim,
+        unsure: r.unsure,
+        sizes: takesSizes(await kindOf(shop!.type)) ? r.sizes : [],
+        categoryId: await guessCategory(tx, shopId, r.name),
+        sameAs: r.name ? await looksLike(tx, shopId, r.name, r.priceSantim, item.id) : null,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(postItems.id, item.id));
+  });
+}
+
 /** The connected channel whose new posts become items, if this is one. */
 export async function readingChannel(chatId: number): Promise<{ channelId: number; shopId: number } | null> {
   const [c] = await db
@@ -254,21 +303,40 @@ export async function postSweep(tools: PostTools, stop: () => boolean = () => fa
       read += await readBatch(batch, tools, stop);
     } catch (err) {
       log.warn("posts not read", { batchId: batch.id, tries: batch.tries, err });
-      await db
-        .update(postBatches)
-        .set(
-          batch.tries >= MAX_TRIES
-            ? { status: "done", lockedUntil: null }
-            : { lockedUntil: sql`now() + make_interval(secs => ${30 * batch.tries}::int)` },
-        )
-        .where(eq(postBatches.id, batch.id));
+      if (batch.tries < MAX_TRIES)
+        await db
+          .update(postBatches)
+          .set({ lockedUntil: sql`now() + make_interval(secs => ${30 * batch.tries}::int)` })
+          .where(eq(postBatches.id, batch.id));
+      else await giveUp(batch);
     }
   }
   return read;
 }
 
-const unread = (batchId: number) =>
-  db
+/** Nothing helped: whoever sent them hears it, and the words aren't kept for nothing. */
+async function giveUp(batch: Batch): Promise<void> {
+  const left = await unread(batch.id);
+  await db.transaction(async (tx) => {
+    if (left.length) await settle(tx, left);
+    await tx
+      .update(postBatches)
+      .set({ failed: sql`${postBatches.failed} + ${postsOf(left).length}` })
+      .where(eq(postBatches.id, batch.id));
+  });
+  try {
+    await finish(batch);
+  } catch (err) {
+    log.error("posts given up without a word", { batchId: batch.id, err });
+    await db
+      .update(postBatches)
+      .set({ status: "done", lockedUntil: null })
+      .where(eq(postBatches.id, batch.id));
+  }
+}
+
+const unread = (batchId: number, conn: Conn = db) =>
+  conn
     .select()
     .from(postMessages)
     .where(and(eq(postMessages.batchId, batchId), eq(postMessages.read, false)))
@@ -298,7 +366,9 @@ async function readBatch(batch: Batch, tools: PostTools, stop: () => boolean): P
   const only = mine.length === 1 ? mine[0]!.id : null;
   const shopOf = (post: Message[]) => {
     const from = places.get(post[0]!.originChat ?? 0);
-    return mine.some((s) => s.id === from) ? from! : (batch.shopId ?? only);
+    if (batch.userId === null) return batch.shopId;
+    // The shop they said, unless they left it while the posts waited.
+    return [from, batch.shopId].find((id) => mine.some((s) => s.id === id)) ?? only;
   };
   if (batch.userId !== null && posts.some((p) => shopOf(p) === null)) {
     await askWhichShop(batch, batch.userId, mine, posts.length);
@@ -315,7 +385,17 @@ async function readBatch(batch: Batch, tools: PostTools, stop: () => boolean): P
         .where(eq(postBatches.id, batch.id));
       return n;
     }
-    await readOne(batch, trustedShopId(shopOf(post)!), post, tools, channel);
+    try {
+      await readOne(batch, trustedShopId(shopOf(post)!), post, tools, channel);
+    } catch (err) {
+      if (batch.tries < MAX_TRIES) throw err;
+      // The last try: only this post is given up, not the ones after it.
+      log.warn("post given up", { batchId: batch.id, err });
+      await db.transaction(async (tx) => {
+        await settle(tx, post);
+        await count(batch.id, "failed", tx);
+      });
+    }
     await db
       .update(postBatches)
       .set({ lockedUntil: sql`now() + make_interval(secs => ${LEASE_SECONDS}::int)` })
@@ -335,7 +415,7 @@ async function channelNow(id: number) {
 }
 type Channel = NonNullable<Awaited<ReturnType<typeof channelNow>>>;
 
-/** One question for all that wait for an answer, however many times they forward. */
+/** All that wait for an answer are one pile. More of them: asked again, with the new number. */
 async function askWhichShop(
   batch: Batch,
   userId: number,
@@ -348,6 +428,8 @@ async function askWhichShop(
       .from(postBatches)
       .where(and(eq(postBatches.userId, userId), eq(postBatches.status, "asking")))
       .for("update");
+    const id = asked?.id ?? batch.id;
+    let n = posts;
     if (asked) {
       await tx.update(postMessages).set({ batchId: asked.id }).where(eq(postMessages.batchId, batch.id));
       await tx
@@ -355,25 +437,25 @@ async function askWhichShop(
         .set({ over: sql`${postBatches.over} + ${batch.over}` })
         .where(eq(postBatches.id, asked.id));
       await tx.delete(postBatches).where(eq(postBatches.id, batch.id));
-      return;
-    }
-    await tx
-      .update(postBatches)
-      .set({ status: "asking", lockedUntil: null, tries: 0 })
-      .where(eq(postBatches.id, batch.id));
+      n = postsOf(await unread(id, tx)).length;
+    } else
+      await tx
+        .update(postBatches)
+        .set({ status: "asking", shopId: null, lockedUntil: null, tries: 0 })
+        .where(eq(postBatches.id, id));
     await queueMessage(tx, {
       chatId: userId,
-      dedupeKey: `posts${batch.id}:shop`,
+      dedupeKey: `posts${id}:shop:${n}:${mine.map((s) => s.id).join(",")}`.slice(0, 120),
       text: both(
-        posts === 1 ? "Which shop is this post for?" : `Which shop are these ${posts} posts for?`,
-        posts === 1 ? "ይህ ልጥፍ ለየትኛው ሱቅ ነው?" : `እነዚህ ${posts} ልጥፎች ለየትኛው ሱቅ ናቸው?`,
+        n === 1 ? "Which shop is this post for?" : `Which shop are these ${n} posts for?`,
+        n === 1 ? "ይህ ልጥፍ ለየትኛው ሱቅ ነው?" : `እነዚህ ${n} ልጥፎች ለየትኛው ሱቅ ናቸው?`,
       ),
-      buttons: mine.map((s) => [{ text: cutText(s.name, 60), callback_data: `ps:${batch.id}:${s.id}` }]),
+      buttons: mine.map((s) => [{ text: cutText(s.name, 60), callback_data: `ps:${id}:${s.id}` }]),
     });
   });
 }
 
-const count = (batchId: number, what: "known" | "ours" | "nothing" | "over", conn: Conn) =>
+const count = (batchId: number, what: "known" | "ours" | "nothing" | "over" | "failed", conn: Conn) =>
   conn
     .update(postBatches)
     .set({ [what]: sql`${postBatches[what]} + 1` })
@@ -400,7 +482,7 @@ async function readOne(
 ): Promise<void> {
   const files = post.filter((m) => m.fileId);
   // The rest of an album whose first photos were read already.
-  if (post[0]!.albumId && (await joinAlbum(shopId, post, tools))) return;
+  if (post[0]!.albumId && (await joinAlbum(shopId, post, tools, batch.tries >= MAX_TRIES))) return;
 
   const from = post.find((m) => m.originChat !== null && m.originMessage !== null);
   if (post.some((m) => m.ours) || (from && (await weMade(post)))) {
@@ -429,7 +511,7 @@ async function readOne(
     return;
   }
 
-  const photos = await fetchPhotos(shopId, files.slice(0, MAX_PHOTOS), tools);
+  const photos = await fetchPhotos(shopId, files.slice(0, MAX_PHOTOS), tools, batch.tries >= MAX_TRIES);
   const shop = await shopById(shopId);
   const kind = await kindOf(shop.type);
   // Photos of a post that turns out to be known, like all others no item uses any more, are removed
@@ -473,8 +555,17 @@ async function readOne(
     await sellAtOnce(shop, shopId, made, channel.readPieces);
 }
 
-/** A few at a time: one post can have ten, and each is made smaller here. */
-async function fetchPhotos(shopId: ShopId, files: Message[], tools: PostTools): Promise<string[]> {
+/**
+ * A few at a time: one post can have ten, and each is made smaller here. One that Telegram no longer
+ * has is left out. When Telegram or the storage doesn't answer, the whole post is tried again later;
+ * only at the last try is it made without.
+ */
+async function fetchPhotos(
+  shopId: ShopId,
+  files: Message[],
+  tools: PostTools,
+  lastTry: boolean,
+): Promise<string[]> {
   const keys: (string | null)[] = files.map(() => null);
   let next = 0;
   const worker = async () => {
@@ -483,6 +574,7 @@ async function fetchPhotos(shopId: ShopId, files: Message[], tools: PostTools): 
         const photo = await tools.photo(files[i]!.fileId!);
         if (photo) keys[i] = await tools.save(shopId, photo);
       } catch (err) {
+        if (!lastTry) throw err;
         // The item is made without it, and the shop can add one.
         log.warn("photo of a post not saved", { err });
       }
@@ -493,7 +585,12 @@ async function fetchPhotos(shopId: ShopId, files: Message[], tools: PostTools): 
 }
 
 /** Photos that arrived after the rest of their album was read. */
-async function joinAlbum(shopId: ShopId, post: Message[], tools: PostTools): Promise<boolean> {
+async function joinAlbum(
+  shopId: ShopId,
+  post: Message[],
+  tools: PostTools,
+  lastTry: boolean,
+): Promise<boolean> {
   const [item] = await db
     .select({ id: postItems.id, photos: postItems.photos })
     .from(postItems)
@@ -509,7 +606,12 @@ async function joinAlbum(shopId: ShopId, post: Message[], tools: PostTools): Pro
     .limit(1);
   if (!item) return false;
   const room = MAX_PHOTOS - item.photos.length;
-  const more = await fetchPhotos(shopId, post.filter((m) => m.fileId).slice(0, Math.max(0, room)), tools);
+  const more = await fetchPhotos(
+    shopId,
+    post.filter((m) => m.fileId).slice(0, Math.max(0, room)),
+    tools,
+    lastTry,
+  );
   await db.transaction(async (tx) => {
     if (more.length)
       await tx
@@ -579,6 +681,7 @@ async function looksLike(
   shopId: ShopId,
   name: string,
   priceSantim: number | null,
+  but = 0,
 ): Promise<string | null> {
   const key = nameKey(name);
   const [have, waiting] = [
@@ -589,7 +692,7 @@ async function looksLike(
     await conn
       .select({ name: postItems.name, priceSantim: postItems.priceSantim })
       .from(postItems)
-      .where(inShop(postItems.shopId, shopId, eq(postItems.status, "waiting"))),
+      .where(inShop(postItems.shopId, shopId, eq(postItems.status, "waiting"), ne(postItems.id, but))),
   ];
   return (
     have.find((p) => nameKey(p.name) === key)?.name ??
@@ -673,6 +776,16 @@ const LINES: { key: string; say: (n: number) => Both }[] = [
       both(n === 1 ? "1 doesn't sell anything." : `${n} don't sell anything.`, `${n} የሚሸጥ ነገር የለውም።`),
   },
   {
+    key: "failed",
+    say: (n) =>
+      both(
+        n === 1
+          ? "1 couldn't be read. Please send it again."
+          : `${n} couldn't be read. Please send them again.`,
+        `${n} ማንበብ አልተቻለም። እባክዎ እንደገና ይላኩ።`,
+      ),
+  },
+  {
     key: "over",
     say: (n) =>
       both(
@@ -694,8 +807,14 @@ async function finish(batch: Batch): Promise<void> {
     const items = await tx.select().from(postItems).where(eq(postItems.batchId, b.id));
     if (b.channelId !== null) return tellAboutChannel(tx, b, items);
     const read = items.length + b.known + b.ours + b.nothing;
-    if (!read && !b.over) return;
-    const n: Record<string, number> = { known: b.known, ours: b.ours, nothing: b.nothing, over: b.over };
+    if (!read && !b.over && !b.failed) return;
+    const n: Record<string, number> = {
+      known: b.known,
+      ours: b.ours,
+      nothing: b.nothing,
+      failed: b.failed,
+      over: b.over,
+    };
     for (const i of items) {
       const key = needsOf(i) ?? "ready";
       n[key] = (n[key] ?? 0) + 1;
@@ -741,7 +860,7 @@ async function finish(batch: Batch): Promise<void> {
 const addisHour = () => new Date(Date.now() + 3 * 3_600_000).getUTCHours();
 
 async function tellAboutChannel(tx: Tx, b: Batch, items: Item[]) {
-  if (!items.length) return;
+  if (!items.length && !b.failed) return;
   const shopId = trustedShopId(b.shopId!);
   const [[shop], [channel]] = [
     await tx.select({ code: shops.code }).from(shops).where(eq(shops.id, shopId)),
@@ -765,6 +884,19 @@ async function tellAboutChannel(tx: Tx, b: Batch, items: Item[]) {
   const title = channel!.title;
   const bot = env.TELEGRAM_BOT_USERNAME;
   const hour = addisHour();
+  if (!items.length) {
+    for (const userId of await stockRecipients(shopId, tx))
+      await queueMessage(tx, {
+        chatId: userId,
+        dedupeKey: `posts${b.id}:failed:${userId}`,
+        silent: hour >= 22 || hour < 7,
+        text: both(
+          `Your new post in ${title} couldn't be read. Forward it to me here, and I will try again.`,
+          `በ${title} ያለው አዲስ ልጥፍዎ ሊነበብ አልቻለም። እዚህ ያስተላልፉልኝና እንደገና እሞክራለሁ።`,
+        ),
+      });
+    return;
+  }
   for (const userId of await stockRecipients(shopId, tx))
     await queueMessage(tx, {
       chatId: userId,
@@ -799,14 +931,14 @@ const view = (i: Item) => ({
   sameAs: i.sameAs,
   needs: needsOf(i),
   postedAt: i.postedAt?.toISOString() ?? null,
-  words: i.words,
-  marks: i.marks,
   photos: i.photos.map((key) => ({ key, url: mediaUrl(key) })),
 });
 
 const waitingIn = (shopId: ShopId) => inShop(postItems.shopId, shopId, eq(postItems.status, "waiting"));
 
 export async function postList(shop: Shop, shopId: ShopId) {
+  // Read first: what changes meanwhile then shows as a change.
+  const { version } = await waitingPosts(shopId);
   const [rows, cats, kind, on, selling] = await Promise.all([
     // Newest posts first, as they stand in the channel.
     db
@@ -834,17 +966,31 @@ export async function postList(shop: Shop, shopId: ShopId) {
     /** Cars, rentals and houses have no number of pieces. */
     counted: kind.mode === "order",
     maxPhotos: MAX_PHOTOS,
+    version,
     items: rows.map(view),
   };
 }
 
-/** For the rows that lead to the list. */
-export async function waitingPosts(shopId: ShopId): Promise<number> {
+/** The post as it was written, for the one item that is open: a list of a thousand would be heavy. */
+export async function postWords(shopId: ShopId, id: number) {
+  const [i] = await db
+    .select({ words: postItems.words, marks: postItems.marks })
+    .from(postItems)
+    .where(and(waitingIn(shopId), eq(postItems.id, id)));
+  if (!i) throw gone();
+  return i;
+}
+
+/** For the rows that lead to the list. `version` changes when anything in the list does. */
+export async function waitingPosts(shopId: ShopId): Promise<{ waiting: number; version: string }> {
   const [row] = await db
-    .select({ n: sql<number>`count(*)::int` })
+    .select({
+      n: sql<number>`count(*)::int`,
+      at: sql<string>`coalesce(extract(epoch from max(${postItems.updatedAt})), 0)::text`,
+    })
     .from(postItems)
     .where(waitingIn(shopId));
-  return row!.n;
+  return { waiting: row!.n, version: `${row!.n}-${row!.at}` };
 }
 
 const gone = () => new ApiError(409, "conflict", "This is no longer in the list.");
@@ -1008,18 +1154,26 @@ export async function sellPosts(
     throw wrong("pieces", "Say how many you have of each.");
   let sold = 0;
   let why: string | null = null;
+  /** The item `why` is about; null when it is about all of them. */
+  let which: string | null = null;
+  /** The plan is full, or nothing can be added now: every other one would hear the same. */
+  let stopped = false;
   for (const i of items) {
     try {
       await sellOne(shop, shopId, actorId, i, pieces ?? 1);
       sold++;
     } catch (err) {
       if (!(err instanceof ApiError)) throw err;
-      why ??= err.message;
-      // The plan is full, or nothing can be added now: the next one would hear the same.
-      if (err.code === "plan_limit" || err.code === "feature_off") break;
+      stopped = err.code === "plan_limit" || err.code === "feature_off";
+      if (stopped) {
+        [why, which] = [err.message, null];
+        break;
+      }
+      // The others go on.
+      if (why === null) [why, which] = [err.message, i.name];
     }
   }
-  return { sold, left: items.length - sold, why };
+  return { sold, left: items.length - sold, why, which, stopped };
 }
 
 /** A channel's new post with "Ask me first" off. Refused (a full plan), it waits in the list. */

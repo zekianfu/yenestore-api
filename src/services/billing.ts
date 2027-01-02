@@ -31,7 +31,7 @@ import { both, dayBoth, etbAm, type Both, type Say } from "../lib/say";
 import { adminPaymentLink, manageBillingLink, manageDealsLink, manageLink } from "../lib/start-param";
 import { queueMessage } from "./queue";
 import { paperExists, receiptBelongsTo } from "./storage";
-import { confirmHosting, rejectHosting } from "./auctions";
+import { confirmHosting, hostFeeNow, rejectHosting } from "./auctions";
 import { depositConfirmed, depositRejected, waitingReturnCount, waitingReturns } from "./deposits";
 import { feeConfirmed, feeRejected } from "./things";
 
@@ -1110,6 +1110,11 @@ export async function paymentDetail(id: number) {
     itemName: p.itemName,
     thingName: p.thingName,
     personName: p.personName,
+    /** A hosting fee that waits: what it costs now, when that isn't what the shop sent. */
+    feeNowSantim:
+      p.payment.kind === "hosting" && p.payment.status === "waiting"
+        ? await hostFeeNow(p.payment.shopId!)
+        : null,
   };
 }
 

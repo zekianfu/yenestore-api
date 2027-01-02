@@ -1051,6 +1051,8 @@ export const orderProblems = pgTable(
     /** The buyer asked Yene Store to look. */
     teamAt: ts(),
     outcome: varchar({ length: 500 }),
+    /** The team says the buyer got the money back, or didn't. Null: what the shop answered counts. */
+    moneyBack: boolean(),
     closedBy: person().references(() => users.id),
     closedAt: ts(),
     createdAt: createdAt(),
@@ -1094,6 +1096,8 @@ export const postBatches = pgTable(
     ours: integer().notNull().default(0),
     nothing: integer().notNull().default(0),
     over: integer().notNull().default(0),
+    /** Posts that couldn't be read, however often it was tried. */
+    failed: integer().notNull().default(0),
     tries: smallint().notNull().default(0),
     lastAt: createdAt(),
     lockedUntil: ts(),

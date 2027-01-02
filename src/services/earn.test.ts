@@ -10,6 +10,7 @@ import {
   earnPeople,
   earnSettings,
   earnVisits,
+  orderProblems,
   orders,
   outbox,
   plans,
@@ -26,6 +27,7 @@ import { addDiscount } from "./discounts";
 import { cleanEarn, earnSweep, noteShared, resetEarnSweep } from "./earn";
 import { deleteShop } from "./shop-delete";
 import { setSwitch } from "./switches";
+import { closeProblem } from "./order-problems";
 import type { User } from "./users";
 
 const uploaded = new Set<string>();
@@ -294,6 +296,30 @@ describe("paying", () => {
     await db.update(orders).set({ status: "cancelled" });
     expect((await page()).toPay).toEqual([]);
     expect(await mine()).toMatchObject({ toBePaidSantim: 0, notReadySantim: 0 });
+  });
+
+  it("waits for a problem with the order, a week after the shop's answer, and is gone with the money back", async () => {
+    await deliver(20);
+    const [o] = await db.select().from(orders);
+    const [p] = await db
+      .insert(orderProblems)
+      .values({ shopId: s.shopId, orderId: o!.id, buyerId: buyer.id, reason: "broken" })
+      .returning();
+    const now = async (set: object) => {
+      await db.update(orderProblems).set(set).where(eq(orderProblems.id, p!.id));
+      return { toPay: (await page()).toPay.length, notReady: (await mine()).notReadySantim };
+    };
+    const ago = (days: number) => sql`now() - make_interval(days => ${days})`;
+    expect((await page()).toPay).toEqual([]);
+    expect((await now({ status: "answered", answer: "explain", answeredAt: ago(3) })).toPay).toBe(0);
+    // The buyer said nothing more.
+    expect((await now({ answeredAt: ago(8) })).toPay).toBe(1);
+    expect((await now({ answer: "refund" })).toPay).toBe(0);
+    expect((await now({ status: "team" })).toPay).toBe(0);
+    // What the team found counts more than what the shop had answered.
+    await closeProblem(admin.id, p!.id, "The money never came back", false);
+    expect((await now({ answer: "refund" })).toPay).toBe(1);
+    expect((await now({ moneyBack: true, answer: "explain" })).toPay).toBe(0);
   });
 
   it("is said once when two managers press at the same time, for exactly the amount shown", async () => {

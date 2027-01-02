@@ -9,7 +9,15 @@ import { env, shortLinkBase } from "../env";
 import { log } from "../lib/logger";
 import { sharedRateLimit } from "../lib/rate-limit";
 import { both, pick, type Lang, type Say } from "../lib/say";
-import { chooseShop, editsAShop, keepPost, readingChannel, type Arrived } from "../services/posts";
+import {
+  chooseShop,
+  editedPost,
+  editsAShop,
+  keepPost,
+  readingChannel,
+  type Arrived,
+} from "../services/posts";
+import { threadOfMark } from "../services/questions";
 import { isOn } from "../services/switches";
 import { answerPhoto } from "./photo-find";
 import { setCanMessage, upsertTelegramUser } from "../services/users";
@@ -17,6 +25,11 @@ import { setCanMessage, upsertTelegramUser } from "../services/users";
 const OFF = both(
   "Turning posts into items is paused for now. Please try again later.",
   "ልጥፎችን ወደ ዕቃ መቀየር ለጊዜው ቆሟል። እባክዎ ቆይተው እንደገና ይሞክሩ።",
+);
+
+const ONLY_WORDS = both(
+  "Only words can be sent as an answer. Please write it as a message, or open the question in Yene Store.",
+  "እንደ መልስ መላክ የሚቻለው ጽሑፍ ብቻ ነው። እባክዎ በመልእክት ይጻፉት፣ ወይም ጥያቄውን በየኔ ስቶር ይክፈቱ።",
 );
 
 /** The photo in a message, in Telegram's biggest size, or a picture sent as a file. */
@@ -66,6 +79,15 @@ export function postHandlers(
   bot: Bot,
   say: { langFor: (id: number | undefined) => Promise<Lang>; start: Say; open: Say },
 ) {
+  // A photo or a voice message as the answer to a question: it is neither an answer nor a post.
+  bot.on("message", async (ctx, next) => {
+    const to = ctx.msg.reply_to_message;
+    if (ctx.chat.type !== "private" || ctx.msg.text !== undefined || to?.from?.id !== ctx.me.id)
+      return next();
+    if (!threadOfMark(to.text ?? to.caption)) return next();
+    if (await once(ctx, "only-words")) await ctx.reply(pick(ONLY_WORDS, await say.langFor(ctx.from.id)));
+  });
+
   bot.on("message", async (ctx, next) => {
     const m = ctx.msg as Message;
     if (ctx.chat.type !== "private" || !isPost(m) || m.text?.startsWith("/")) return next();
@@ -95,6 +117,12 @@ export function postHandlers(
     if (!photoIn(m) && !m.text) return;
     const channel = await readingChannel(ctx.chat.id);
     if (channel && (await isOn("posts_to_items"))) await keepPost(arrived(m, ctx.me.id), channel);
+  });
+
+  bot.on("edited_channel_post", async (ctx) => {
+    const m = ctx.msg as Message;
+    if ((await readingChannel(ctx.chat.id)) && (await isOn("posts_to_items")))
+      await editedPost(arrived(m, ctx.me.id));
   });
 
   // "Which shop are these 18 posts for?"

@@ -6,6 +6,7 @@ export const MARKET_AM: Record<string, string> = {
   // Bans
   "You can't take part in this for now. See Settings for why and until when.":
     "ለጊዜው በዚህ መሳተፍ አይችሉም። ምክንያቱንና እስከ መቼ እንደሆነ በቅንብሮች ይመልከቱ።",
+  "Yene Store hid this product, so it can't be copied.": "የኔ ስቶር ይህን ዕቃ ስለደበቀው መቅዳት አይቻልም።",
   "Your shop can't use this for now.": "ሱቅዎ ለጊዜው ይህን መጠቀም አይችልም።",
   "Choose what it covers.": "ምን እንደሚያካትት ይምረጡ።",
   "You can't ban yourself.": "እራስዎን ማገድ አይችሉም።",

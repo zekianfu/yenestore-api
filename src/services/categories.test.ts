@@ -169,6 +169,9 @@ describe("copying a product", () => {
     const from = s.productPublicIds[0]!;
     expect((await call(staff, `manage/bole-mobile/products/${from}/copy`, "POST")).status).toBe(403);
     expect((await call(other, `manage/bole-mobile/products/${from}/copy`, "POST")).status).toBe(403);
+    // Taken off by Yene Store: a copy would bring it back.
+    await db.update(products).set({ platformHiddenAt: new Date() }).where(eq(products.publicId, from));
+    expect((await call(owner, `manage/bole-mobile/products/${from}/copy`, "POST")).status).toBe(403);
     expect((await call(other, `manage/merkato/products/${from}/copy`, "POST")).status).toBe(404);
   });
 });

@@ -479,6 +479,30 @@ describe("one more, for a fee", () => {
     expect(await row(id)).toMatchObject({ status: "declined", extra: false });
     expect(await db.select().from(payments).where(eq(payments.status, "to_refund"))).toHaveLength(1);
   });
+
+  it("a refused ID gives back only what a place still costs, and no payment gets past it", async () => {
+    const once = await createThing(seller, await phone(seller, { fee: await fee() }));
+    await confirmPayment((await waiting()).id, reviewer.id);
+    await approve(once);
+    // Its paid month is over, and now it stands in a free place: that fee was used.
+    await db.update(things).set({ extra: false }).where(eq(things.publicId, once));
+    const two = await createThing(seller, await phone(seller, { fee: await fee(5_000, "TX2222") }));
+    await confirmPayment((await waiting()).id, reviewer.id);
+    const three = await createThing(seller, await phone(seller, { fee: await fee(5_000, "TX3333") }));
+    await db.update(users).set({ phone: "+251911999888" }).where(eq(users.id, seller.id));
+    await sendId({ ...seller, phone: "+251911999888" }, { kind: "fayda", key: await put(seller, "id") });
+    await decideId(reviewer.id, seller.id, "decline", await sentAt(seller), "Not their own ID");
+    expect(await row(once)).toMatchObject({ status: "declined", ok: false });
+    expect(await row(two)).toMatchObject({ status: "declined", extra: false });
+    expect(await row(three)).toMatchObject({ status: "unpaid", ok: false });
+    expect(await db.select().from(payments).where(eq(payments.status, "to_refund"))).toMatchObject([
+      { reference: "TX2222" },
+    ]);
+    const p = await waiting();
+    await expect(confirmPayment(p.id, reviewer.id)).rejects.toMatchObject({ status: 409 });
+    await rejectPayment(p.id, reviewer.id, "The ID wasn't accepted", true);
+    expect((await row(three)).status).toBe("unpaid");
+  });
 });
 
 describe("what the team is warned about", () => {

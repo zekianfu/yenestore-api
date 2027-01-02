@@ -415,8 +415,13 @@ export async function teamProblem(id: number) {
   };
 }
 
-/** What the team decided. Both sides read it. */
-export async function closeProblem(staffId: number, id: number, raw: string) {
+/** What the team decided. Both sides read it. `moneyBack`: then nobody earns from the order (earn.ts). */
+export async function closeProblem(
+  staffId: number,
+  id: number,
+  raw: string,
+  moneyBack: boolean | null = null,
+) {
   const outcome = words(raw, 500);
   if (!outcome || outcome.length < 5)
     throw new ApiError(422, "validation_failed", "Write what you decided.", { outcome: "Needed" });
@@ -433,14 +438,14 @@ export async function closeProblem(staffId: number, id: number, raw: string) {
     if (p.status !== "team") throw new ApiError(409, "conflict", "Someone already decided this.");
     await tx
       .update(orderProblems)
-      .set({ status: "closed", outcome, closedBy: staffId, closedAt: sql`now()` })
+      .set({ status: "closed", outcome, moneyBack, closedBy: staffId, closedAt: sql`now()` })
       .where(eq(orderProblems.id, id));
     await tx.insert(auditLog).values({
       shopId: p.shopId,
       actorUserId: staffId,
       action: "platform.problem_close",
       target: `user:${p.buyerId}`,
-      data: { problem: id, note: outcome },
+      data: { problem: id, note: outcome, ...(moneyBack === null ? {} : { moneyBack }) },
     });
     await tellBuyer(tx, p, "closed", (n) =>
       both(

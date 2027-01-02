@@ -4,10 +4,11 @@ import { z } from "zod";
 import type { AuthEnv } from "../middleware/auth";
 import { env } from "../env";
 import { ApiError } from "../lib/errors";
+import { errorIn, langOf } from "../lib/i18n-errors";
 import { sharedRateLimit } from "../lib/rate-limit";
 import { MAX_OPTION_VALUES } from "../lib/shop-types";
 import { MAX_PHOTOS } from "../services/manage-catalogue";
-import { leaveOut, postList, savePostItem, sellPosts, waitingPosts } from "../services/posts";
+import { leaveOut, postList, postWords, savePostItem, sellPosts, waitingPosts } from "../services/posts";
 import { requireMember } from "../services/shops";
 import { body, idParam, positiveInt } from "./helpers";
 
@@ -31,7 +32,12 @@ r.get("/manage/:code/posts", async (c) => {
 
 r.get("/manage/:code/posts/count", async (c) => {
   const { shopId } = await requireMember(c.get("user").id, codeOf(c), EDITORS);
-  return c.json({ waiting: await waitingPosts(shopId), bot: env.TELEGRAM_BOT_USERNAME });
+  return c.json({ ...(await waitingPosts(shopId)), bot: env.TELEGRAM_BOT_USERNAME });
+});
+
+r.get("/manage/:code/posts/:id", async (c) => {
+  const { shopId } = await requireMember(c.get("user").id, codeOf(c), EDITORS);
+  return c.json(await postWords(shopId, idParam(c)));
 });
 
 r.put("/manage/:code/posts/:id", async (c) => {
@@ -69,5 +75,6 @@ r.post("/manage/:code/posts/sell", async (c) => {
     z.object({ ids: z.array(positiveInt).min(1).max(MOST_AT_ONCE), pieces: pieces.default(null) }),
   );
   await calm(user.id);
-  return c.json(await sellPosts(shop, shopId, user.id, input.ids, input.pieces));
+  const r = await sellPosts(shop, shopId, user.id, input.ids, input.pieces);
+  return c.json({ ...r, why: r.why && errorIn(langOf(c.req.header("accept-language")), r.why) });
 });

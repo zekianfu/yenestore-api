@@ -419,11 +419,8 @@ sell.get("/admin/problems/:id", async (c) => {
 sell.post("/admin/problems/:id/close", async (c) => {
   const user = c.get("user");
   await requirePlatform(user.id, ALL_STAFF);
-  await closeProblem(
-    user.id,
-    idParam(c),
-    (await body(c, z.object({ outcome: z.string().max(1000) }))).outcome,
-  );
+  const input = await body(c, z.object({ outcome: z.string().max(1000), moneyBack: z.boolean().nullish() }));
+  await closeProblem(user.id, idParam(c), input.outcome, input.moneyBack ?? null);
   return c.json({ ok: true });
 });
 sell.get("/admin/problems/:id/photos/:n", async (c) => {

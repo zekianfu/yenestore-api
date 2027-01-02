@@ -6,6 +6,7 @@ import { asc, eq } from "drizzle-orm";
 import { db } from "../db";
 import { products, productPhotos } from "../db/schema";
 import { inShop, type ShopId } from "../db/scope";
+import { ApiError } from "../lib/errors";
 import { createProduct, manageProduct } from "./manage-catalogue";
 import type { Shop } from "./shops";
 import { keyBelongsTo, readPublicImage, savePhoto } from "./storage";
@@ -15,6 +16,9 @@ export async function copyProduct(shop: Shop, shopId: ShopId, actorId: number, p
   await requireOn("products");
   await requireOn("uploads");
   const p = await manageProduct(shopId, publicId);
+  // A copy would bring back what was taken off.
+  if (p.hiddenByYeneStore)
+    throw new ApiError(403, "forbidden", "Yene Store hid this product, so it can't be copied.");
   const [more] = await db
     .select({
       nameAm: products.nameAm,

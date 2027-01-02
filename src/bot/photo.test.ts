@@ -44,7 +44,10 @@ describe("a photo from Telegram", () => {
     const asked = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
       throw new TypeError(`fetch failed for ${String(url)}`);
     });
-    expect(await photoFromTelegram(api("photos/file_1.jpg"), "f", 1)).toBeNull();
+    const err = await photoFromTelegram(api("photos/file_1.jpg"), "f", 1).catch((e: unknown) => e);
+    // Not "no photo": whoever asked tries again later.
+    expect(err).toBeInstanceOf(Error);
+    expect(String(err)).not.toContain(TOKEN);
     expect(asked).toHaveBeenCalledTimes(3);
     expect(String(asked.mock.calls[0]![0])).toContain(TOKEN);
     expect(logged.join("\n")).toContain("photo of a message not read");

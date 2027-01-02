@@ -392,6 +392,11 @@ export async function createPersonUpload(userId: number, kind: PersonPhoto, cont
  * Null when storage is off, the key isn't a shop photo, or the file is missing or too big.
  */
 export async function readPublicImage(key: string): Promise<Buffer | null> {
+  return fetchPublicImage(key).catch(() => null);
+}
+
+/** The same, but it throws when the storage doesn't answer, for work that can wait and try again. */
+export async function fetchPublicImage(key: string): Promise<Buffer | null> {
   if (!s3 || !(KEY_RE.test(key) || THING_KEY_RE.test(key))) return null;
   try {
     const got = await s3.send(new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: key }));
@@ -403,8 +408,11 @@ export async function readPublicImage(key: string): Promise<Buffer | null> {
       return null;
     }
     return Buffer.from(await got.Body.transformToByteArray());
-  } catch {
-    return null;
+  } catch (err) {
+    const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    // Not there, or not for us: asking again changes nothing.
+    if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) return null;
+    throw err;
   }
 }
 

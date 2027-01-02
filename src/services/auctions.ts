@@ -32,6 +32,7 @@ import { inShop, trustedShopId, type ShopId } from "../db/scope";
 import { env } from "../env";
 import { isUniqueViolation } from "../lib/db-errors";
 import { ApiError } from "../lib/errors";
+import { errorIn } from "../lib/i18n-errors";
 import { randomId } from "../lib/ids";
 import { log } from "../lib/logger";
 import { both, etbBoth, momentBoth, type Both } from "../lib/say";
@@ -361,8 +362,12 @@ async function makeAuction(
   input: AuctionInput,
   onlyCheck: boolean,
 ) {
-  await requireOn("auctions");
-  if (shop.status !== "open") throw new ApiError(409, "shop_closed", "Open your shop first.");
+  // Once the fee is sent, what stands in the way is written down below instead of only said.
+  const paid = input.fee != null;
+  if (!paid) {
+    await requireOn("auctions");
+    if (shop.status !== "open") throw new ApiError(409, "shop_closed", "Open your shop first.");
+  }
   for (const k of ["firstSantim", "stepSantim", "reserveSantim", "buyNowSantim"] as const) {
     const v = input[k];
     if (v !== null && (!Number.isInteger(v) || v <= 0 || v > MAX_SANTIM || v % 100 !== 0))
@@ -377,20 +382,23 @@ async function makeAuction(
     throw wrong("buyNowSantim", "The buy now price must be above the others.");
   const now = Date.now();
   const starts = input.startsAt ? new Date(input.startsAt) : new Date(now);
-  const ends = new Date(input.endsAt);
+  let ends = new Date(input.endsAt);
   if (Number.isNaN(starts.getTime()) || starts.getTime() > now + 30 * 24 * 60 * MINUTE)
     throw wrong("startsAt", "Choose a start in the next 30 days.");
   const begin = Math.max(now, starts.getTime());
   const rules = await auctionRules();
-  if (Number.isNaN(ends.getTime()) || ends.getTime() < begin + 59 * MINUTE)
+  if (Number.isNaN(ends.getTime()) || (!paid && ends.getTime() < begin + 59 * MINUTE))
     throw wrong("endsAt", "An auction takes at least an hour.");
-  if (ends.getTime() > begin + rules.maxDays * 24 * 60 * MINUTE + MINUTE)
+  if (!paid && ends.getTime() > begin + rules.maxDays * 24 * 60 * MINUTE + MINUTE)
     throw new ApiError(422, "validation_failed", `An auction takes at most ${rules.maxDays} days.`, {
       endsAt: "Check",
     });
   const h = hourInAddis(ends);
   if (h < 8 || h > 22 || (h === 22 && minuteInAddis(ends) > 0))
     throw wrong("endsAt", "It must end between 08:00 and 22:00, when people are awake.");
+  // It was fine before the shop went to pay. The minutes that took aren't counted against it: it
+  // starts when the team sees the money, and movedEnd keeps its length and the hours of the day.
+  if (paid && ends.getTime() < begin + 60 * MINUTE) ends = new Date(begin + 60 * MINUTE);
   const fee = input.fee ? { ...input.fee, reference: cleanReference(input.fee.reference) } : null;
   if (fee) {
     if (!payMethods(await getBilling()).includes(fee.method)) throw wrong("method", "Choose how you paid.");
@@ -401,6 +409,7 @@ async function makeAuction(
   }
 
   const make = async (tx: Tx) => {
+    if (paid) await requireOn("auctions");
     const at = await lockShop(tx, shop.id);
     if (at.status !== "open") throw new ApiError(409, "shop_closed", "Open your shop first.");
     await requireShopNotBanned(shop.id, "auction", tx);
@@ -509,8 +518,8 @@ async function makeAuction(
           text:
             due === 0
               ? both(
-                  `Fee to send back: ${at.name}, ${sum.en}. The shop has the badge now, so its auction is free.`,
-                  `የሚመለስ ክፍያ፦ ${at.name}፣ ${sum.am}። ሱቁ አሁን ባጅ ስላለው ጨረታው ነፃ ነው።`,
+                  `Fee to send back: ${at.name}, ${sum.en}. Check that it arrived, then send it back. The shop has the badge now, so its auction is free.`,
+                  `የሚመለስ ክፍያ፦ ${at.name}፣ ${sum.am}። መድረሱን ያረጋግጡና ይመልሱ። ሱቁ አሁን ባጅ ስላለው ጨረታው ነፃ ነው።`,
                 )
               : fee.amountSantim === due
                 ? both(
@@ -532,8 +541,116 @@ async function makeAuction(
     return await db.transaction(make);
   } catch (err) {
     if (isUniqueViolation(err, "payments_reference_key")) throw DUPLICATE();
+    if (!fee || !(err instanceof ApiError)) throw err;
+    return keepFee(shop, shopId, actorId, input, { ...fee, begin: new Date(begin), ends }, err);
+  }
+}
+
+/**
+ * The shop sent the fee, and meanwhile the auction became impossible: the last piece was sold, the
+ * item was hidden, the shop was banned. The auction is kept as stopped, with the reason, and the money
+ * goes on the list to send back. Nothing of it is ever lost without a trace.
+ */
+async function keepFee(
+  shop: Shop,
+  shopId: ShopId,
+  actorId: number,
+  input: AuctionInput,
+  fee: NonNullable<AuctionInput["fee"]> & { begin: Date; ends: Date },
+  why: ApiError,
+) {
+  const reason = why.message.slice(0, 200);
+  try {
+    return await db.transaction(async (tx) => {
+      const [v] = await tx
+        .select({ id: variants.id, productId: products.id })
+        .from(variants)
+        .innerJoin(products, and(eq(products.shopId, variants.shopId), eq(products.id, variants.productId)))
+        .where(
+          inShop(
+            variants.shopId,
+            shopId,
+            eq(variants.id, input.variantId),
+            eq(products.publicId, input.productId),
+          ),
+        );
+      if (!v) throw why;
+      const [a] = await tx
+        .insert(auctions)
+        .values({
+          publicId: randomId(10),
+          shopId,
+          productId: v.productId,
+          variantId: v.id,
+          firstSantim: input.firstSantim,
+          stepSantim: input.stepSantim,
+          reserveSantim: input.reserveSantim,
+          buyNowSantim: input.buyNowSantim,
+          startsAt: fee.begin,
+          endsAt: fee.ends,
+          createdBy: actorId,
+          status: "stopped",
+          stoppedBy: "system",
+          stopReason: reason,
+        })
+        .returning();
+      const [pay] = await tx
+        .insert(payments)
+        .values({
+          kind: "hosting",
+          shopId,
+          auctionId: a!.id,
+          amountSantim: fee.amountSantim,
+          method: fee.method,
+          reference: fee.reference,
+          receiptKey: fee.receiptKey,
+          submittedBy: actorId,
+          status: "to_refund",
+          note: reason,
+        })
+        .returning({ id: payments.id });
+      await tx.insert(auditLog).values({
+        shopId,
+        actorUserId: actorId,
+        action: "auction.start",
+        target: `auction:${a!.id}`,
+        data: { refused: reason, fee: fee.amountSantim },
+      });
+      const item = title(await itemOf(a!, tx));
+      const sum = etbBoth(fee.amountSantim);
+      await tellShop(
+        tx,
+        a!,
+        "refused",
+        both(
+          `This auction can't start: ${item}\n\n${reason}\n\nWe will send your fee back.`,
+          `ይህ ጨረታ ሊጀመር አይችልም፦ ${item}\n\n${errorIn("am", reason)}\n\nክፍያዎን መልሰን እንልካለን።`,
+        ),
+      );
+      for (const id of await checkers(tx))
+        await queueMessage(tx, {
+          chatId: id,
+          dedupeKey: `pay${pay!.id}:staff:${id}`,
+          text: both(
+            `Fee to send back: ${shop.name}, ${sum.en}. Check that it arrived, then send it back. The auction can't start: ${reason}`,
+            `የሚመለስ ክፍያ፦ ${shop.name}፣ ${sum.am}። መድረሱን ያረጋግጡና ይመልሱ። ጨረታው ሊጀመር አይችልም፦ ${errorIn("am", reason)}`,
+          ),
+          buttons: [
+            [{ text: both("Check it", "ይመልከቱ"), url: adminPaymentLink(env.TELEGRAM_BOT_USERNAME, pay!.id) }],
+          ],
+        });
+      return a!;
+    });
+  } catch (err) {
+    if (isUniqueViolation(err, "payments_reference_key")) throw DUPLICATE();
     throw err;
   }
+}
+
+/** What this shop pays for an auction today: shown to the team beside what it sent. */
+export async function hostFeeNow(shopId: number): Promise<number> {
+  const [shop] = await db.select({ verifiedAt: shops.verifiedAt }).from(shops).where(eq(shops.id, shopId));
+  return shop ? hostFee(shop, await auctionRules()) : 0;
 }
 
 /**

@@ -61,7 +61,10 @@ export async function cleanPhoto(bytes: Buffer): Promise<Buffer | null> {
   }
 }
 
-/** Telegram refuses or fails now and then; twice more is enough before doing without. */
+/**
+ * Null when it can't be had at all: too big, gone, or not a photo. When Telegram doesn't answer,
+ * also after two more tries, it throws, so whoever asks can try again later.
+ */
 export async function photoFromTelegram(api: Api, fileId: string, wait = 1000): Promise<Buffer | null> {
   for (let attempt = 1; ; attempt++) {
     try {
@@ -72,6 +75,9 @@ export async function photoFromTelegram(api: Api, fileId: string, wait = 1000): 
       const code = (err as { error_code?: number }).error_code;
       if (code === 400 || attempt === 3) {
         log.warn("photo of a message not read", { code: code ?? null, attempt });
+        // Without its cause: an address of Telegram's has the bot's key in it, and causes are logged.
+        // eslint-disable-next-line preserve-caught-error
+        if (code !== 400) throw new Error("photo not fetched from Telegram");
         return null;
       }
       const after = (err as { parameters?: { retry_after?: number } }).parameters?.retry_after;

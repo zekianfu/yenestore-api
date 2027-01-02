@@ -554,7 +554,11 @@ export async function answerFromBot(userId: number, id: number, sold: boolean): 
 /** Staff confirmed the money. The payment row is locked by billing.ts, which saves its state. */
 export async function feeConfirmed(tx: Tx, p: Payment) {
   const [t] = await tx.select().from(things).where(eq(things.id, p.thingId!)).for("update");
-  if (!t || t.status !== "unpaid")
+  const [id] = t
+    ? await tx.select({ status: idChecks.status }).from(idChecks).where(eq(idChecks.userId, t.sellerId))
+    : [];
+  // Without an accepted ID nothing of theirs can be sold: the fee goes back instead.
+  if (!t || t.status !== "unpaid" || id?.status === "declined")
     throw new ApiError(
       409,
       "conflict",
@@ -1205,28 +1209,50 @@ export async function declineThing(
  * a fee they paid goes back (id-check.ts). Says whether there is money to send.
  */
 export async function declineAllOf(tx: Tx, staffId: number, sellerId: number, note: string) {
-  const off = await tx
-    .update(things)
-    .set({
-      status: "declined",
-      ok: false,
-      extra: false,
-      note,
-      decidedBy: staffId,
-      decidedAt: sql`now()`,
-      updatedAt: sql`now()`,
-    })
-    .where(and(eq(things.sellerId, sellerId), inArray(things.status, ["waiting", "live"])))
-    .returning({ id: things.id });
-  let back = false;
-  for (const { id } of off) {
-    const fee = await tx
-      .update(payments)
-      .set({ status: "to_refund", note, updatedAt: sql`now()` })
+  const on = await tx
+    .select({ id: things.id, extra: things.extra, status: things.status })
+    .from(things)
+    .where(and(eq(things.sellerId, sellerId), inArray(things.status, ["waiting", "live", "unpaid", "ended"])))
+    .orderBy(asc(things.id))
+    .for("update");
+  // What was over or not paid for stays so, but needs the team's yes before it is on sale again.
+  const rest = on.filter((t) => t.status === "unpaid" || t.status === "ended").map((t) => t.id);
+  if (rest.length)
+    await tx
+      .update(things)
+      .set({ ok: false, updatedAt: sql`now()` })
+      .where(inArray(things.id, rest));
+  const off = on.filter((t) => t.status === "waiting" || t.status === "live");
+  if (off.length)
+    await tx
+      .update(things)
+      .set({
+        status: "declined",
+        ok: false,
+        extra: false,
+        note,
+        decidedBy: staffId,
+        decidedAt: sql`now()`,
+        updatedAt: sql`now()`,
+      })
       .where(
-        sql`${payments.id} = (select max(id) from payments where thing_id = ${id} and status = 'confirmed')`,
-      )
-      .returning({ id: payments.id });
+        inArray(
+          things.id,
+          off.map((t) => t.id),
+        ),
+      );
+  let back = false;
+  for (const { id, extra } of off) {
+    // A thing that stood in one of the free places now has no fee to give back, whatever it paid once.
+    const fee = extra
+      ? await tx
+          .update(payments)
+          .set({ status: "to_refund", note, updatedAt: sql`now()` })
+          .where(
+            sql`${payments.id} = (select max(id) from payments where thing_id = ${id} and status = 'confirmed')`,
+          )
+          .returning({ id: payments.id })
+      : [];
     back ||= fee.length > 0;
     await flagsDone(tx, id, staffId, "acted");
     await tx

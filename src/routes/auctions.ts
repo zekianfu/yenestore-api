@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AuthEnv } from "../middleware/auth";
 import { sharedRateLimit } from "../lib/rate-limit";
 import { ApiError } from "../lib/errors";
+import { errorIn, langOf } from "../lib/i18n-errors";
 import { requirePlatform } from "../services/admin-applications";
 import { ALL_STAFF } from "../services/admin-shops";
 import {
@@ -239,7 +240,7 @@ r.post("/manage/:code/auctions", async (c) => {
     if (a.status === "open") await postAuction(shop, shopId, user.id, a.id, input.channels);
   } catch (err) {
     if (!(err instanceof ApiError)) throw err;
-    posted = err.message;
+    posted = errorIn(langOf(c.req.header("accept-language")), err.message);
   }
   return c.json({ number: a.id, id: a.publicId, notPosted: posted }, 201);
 });

@@ -428,8 +428,11 @@ describe("who can", () => {
     await forward(owner, 3, "Shawl 600 birr");
     await read();
     const out = await said(owner);
-    expect(out).toHaveLength(1);
-    expect(out[0]!.text).toBe("Which shop are these 2 posts for?");
+    // One pile: more of them are asked about again, with the number that is right now.
+    expect(out.map((m) => m.text)).toEqual([
+      "Which shop are these 2 posts for?",
+      "Which shop are these 3 posts for?",
+    ]);
     const buttons = out[0]!.reply_markup!.inline_keyboard.flat() as { text: string; callback_data: string }[];
     expect(buttons.map((b) => b.text)).toEqual(["Bole Mobile", "Selam Habesha"]);
     const press = (u: User, data: string) =>
@@ -456,10 +459,46 @@ describe("who can", () => {
     });
     await read();
     expect((await items()).map((i) => i.shopId)).toEqual([A.shopId, A.shopId, A.shopId]);
-    expect((await said(owner))[1]!.text).toBe("I read 3 posts.\n3 items are ready.");
+    expect((await said(owner))[2]!.text).toBe("I read 3 posts.\n3 items are ready.");
     calls = [];
     await press(owner, yes);
     expect(calls[0]!.payload.show_alert).toBe(true);
+  });
+
+  it("asks again when they left the shop they had chosen", async () => {
+    const C = await makeShop("third", await makeUser(), [], { name: "Third" });
+    await db.insert(shopMembers).values([
+      { shopId: B.shopId, userId: owner.id, role: "manager" },
+      { shopId: C.shopId, userId: owner.id, role: "manager" },
+    ]);
+    await forward(owner, 1, KEMIS);
+    await read();
+    await db.update(postBatches).set({ status: "reading", shopId: C.shopId });
+    await db.delete(shopMembers).where(eq(shopMembers.shopId, C.shopId));
+    await read();
+    expect(await items()).toEqual([]);
+    expect(await said(owner)).toHaveLength(2);
+    expect((await db.select().from(postBatches))[0]).toMatchObject({ status: "asking", shopId: null });
+  });
+
+  it("doesn't take a photo that answers a question for a post", async () => {
+    const question = {
+      message_id: 50,
+      date: 1,
+      chat: { id: owner.id, type: "private", first_name: "x" },
+      from: { id: 1, is_bot: true, first_name: "Yene Store" },
+      text: "Liya asks about Gold kemis\n\nIs it new?\n\nReply to answer.\nQ12",
+    };
+    await send(owner, { photo: photo("x"), caption: "It looks like this", reply_to_message: question });
+    await send(stranger, {
+      voice: { file_id: "v", file_unique_id: "v", duration: 2 },
+      reply_to_message: question,
+    });
+    expect(calls.map((c) => String(c.payload.text).slice(0, 15))).toEqual([
+      "Only words can ",
+      "Only words can ",
+    ]);
+    expect(await db.select().from(postMessages)).toEqual([]);
   });
 
   it("knows the shop by the channel the post stands in", async () => {
@@ -501,6 +540,33 @@ describe("a connected channel's new posts", () => {
     // The same post forwarded later is known.
     await forward(owner, 1, KEMIS);
     await read();
+    expect(await items()).toHaveLength(1);
+  });
+
+  it("follow what the channel changes, until the shop has looked at it", async () => {
+    await connect({ readPosts: true });
+    const edit = (post: number, more: Record<string, unknown>) =>
+      bot.handleUpdate({
+        update_id: ++update,
+        edited_channel_post: {
+          message_id: post,
+          date: 1_800_000_000,
+          edit_date: 1_800_000_060,
+          chat: { id: CHANNEL, type: "channel", title: "Selam Habesha" },
+          photo: photo(`c${post}`),
+          ...more,
+        },
+      } as never);
+    await inChannel(1, { photo: photo("c1"), caption: "Scarf 500 birr" });
+    await edit(1, { caption: "Scarf 600 birr" });
+    await read();
+    expect((await items())[0]).toMatchObject({ name: "Scarf", priceSantim: 60_000 });
+    await edit(1, { caption: "Silk scarf 650 birr" });
+    expect((await items())[0]).toMatchObject({ name: "Silk scarf", priceSantim: 65_000, sameAs: null });
+    await db.update(postItems).set({ checked: true });
+    await edit(1, { caption: "Scarf 1 birr" });
+    expect((await items())[0]).toMatchObject({ name: "Silk scarf", priceSantim: 65_000 });
+    await edit(77, { caption: "Never seen 5 birr" });
     expect(await items()).toHaveLength(1);
   });
 
@@ -572,8 +638,13 @@ describe("the list", () => {
     expect((await call(o, "bole-mobile/posts/sell", "POST", { ids: [i!.id], pieces: 1 })).body.sold).toBe(0);
     expect((await call(manager, "selam-habesha/posts/count")).body).toEqual({
       waiting: 1,
+      version: expect.stringMatching(/^1-\d/),
       bot: "yenestorebot",
     });
+    // The words come with the one that is open, and only to its own shop.
+    expect((await call(manager, "selam-habesha/posts")).body.items[0].words).toBeUndefined();
+    expect((await call(manager, `selam-habesha/posts/${i!.id}`)).body.words).toContain("Habesha kemis");
+    expect((await call(o, `bole-mobile/posts/${i!.id}`)).status).toBe(409);
   });
 
   it("puts the ticked ones on sale, with the number asked once", async () => {
@@ -587,7 +658,7 @@ describe("the list", () => {
     expect(none.body.error.message).toBe("Say how many you have of each.");
     const sold = await call(owner, "selam-habesha/posts/sell", "POST", { ids, pieces: 3 });
     // The one without a price is never sold, even when it is asked for.
-    expect(sold.body).toEqual({ sold: 2, left: 0, why: null });
+    expect(sold.body).toEqual({ sold: 2, left: 0, why: null, which: null, stopped: false });
     expect((await items()).map((i) => i.status)).toEqual(["done", "done", "waiting"]);
     const mine = await db.select().from(products).where(eq(products.shopId, A.shopId));
     expect(mine.map((p) => [p.name, p.status, p.optionNames])).toEqual([
@@ -776,11 +847,37 @@ describe("cleaning up", () => {
     );
     try {
       await read();
-      expect((await db.select().from(postBatches))[0]!.status).toBe("done");
+      expect((await db.select().from(postBatches))[0]).toMatchObject({ status: "done", failed: 1 });
+      expect((await said(owner)).map((m) => m.text)).toEqual([
+        "I read 0 posts.\n1 couldn't be read. Please send it again.",
+      ]);
+      expect((await db.select().from(postMessages))[0]!.words).toBeNull();
     } finally {
       await db.execute(sql`drop function post_trouble() cascade`);
     }
     expect(await items()).toEqual([]);
+  });
+
+  it("waits when the storage doesn't answer, and makes the item without the photo only at the end", async () => {
+    const down: PostTools = {
+      ...tools,
+      save: async () => {
+        throw new Error("storage");
+      },
+    };
+    const turn = async () => {
+      await db.execute(
+        sql`update post_batches set last_at = last_at - interval '1 minute', locked_until = null`,
+      );
+      await postSweep(down);
+    };
+    await forward(owner, 1, KEMIS);
+    for (let i = 1; i < 5; i++) {
+      await turn();
+      expect(await items()).toEqual([]);
+    }
+    await turn();
+    expect(await items()).toMatchObject([{ photos: [] }]);
   });
 
   it("keeps a message once, however often it is saved", async () => {

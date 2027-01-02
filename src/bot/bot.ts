@@ -54,6 +54,7 @@ export const BOT_UPDATES = [
   "chat_join_request",
   "inline_query",
   "channel_post",
+  "edited_channel_post",
 ] as const;
 
 export const START_TEXT =

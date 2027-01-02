@@ -58,6 +58,8 @@ export const OWED_AFTER_DAYS = 7;
 export const PAY_WITHIN_DAYS = 14;
 /** A tap on a shared link counts for an order this many days. */
 const VISIT_DAYS = 7;
+/** An answered problem holds the money this long; then it counts as settled. */
+const QUIET_DAYS = 7;
 
 const later = (at: Date, days: number) => new Date(at.getTime() + days * 86_400_000);
 const invalid = (message: string, field: string) =>
@@ -75,7 +77,8 @@ type State = "gone" | "paid" | "said" | "on_way" | "check" | "wait" | "due";
  * gone: cancelled, or nothing is owed any more. paid: the person has it. said: the shop says it paid.
  * on_way: not delivered yet. check: the team is looking at something that seems wrong. wait: the 7
  * days after delivery aren't over. due: the shop owes it. Nothing is owed on an order the shop gave
- * the money back for, and nothing is due while the buyer's problem with it is open.
+ * the money back for, and nothing is due while the buyer's problem with it is open. A buyer who says
+ * nothing for `QUIET_DAYS` after the shop's answer is taken to agree with it.
  */
 const states = (where: SQL) => sql`
   select x.*, case
@@ -91,9 +94,14 @@ const states = (where: SQL) => sql`
     select e.id, e.user_id, e.shop_id, e.product_id, e.order_id, e.amount_santim, e.payout_id, e.voided_at,
       e.created_at, o.status, p.got_at, coalesce(o.delivered_at, o.buyer_received_at) as done_at,
       greatest(coalesce(o.delivered_at, o.buyer_received_at) + make_interval(days => ${OWED_AFTER_DAYS}),
-        f.decided, op.closed_at) as ready_at,
-      coalesce(f.open, false) or coalesce(op.status in ('open', 'answered', 'team'), false) as flagged,
-      coalesce(op.status in ('solved', 'closed') and op.answer = 'refund', false) as refunded
+        f.decided, op.closed_at,
+        case when op.status = 'answered' then op.answered_at + make_interval(days => ${QUIET_DAYS}) end) as ready_at,
+      coalesce(f.open, false) or coalesce(op.status in ('open', 'team'), false)
+        or coalesce(op.status = 'answered' and op.answered_at > now() - make_interval(days => ${QUIET_DAYS}), false)
+        as flagged,
+      coalesce(op.status in ('solved', 'closed', 'answered') and coalesce(op.money_back, op.answer = 'refund')
+        and (op.status <> 'answered' or op.answered_at <= now() - make_interval(days => ${QUIET_DAYS})), false)
+        as refunded
     from earnings e
     join orders o on o.id = e.order_id
     left join earn_payouts p on p.id = e.payout_id
