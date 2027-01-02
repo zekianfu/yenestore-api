@@ -202,6 +202,10 @@ export const MARKET_AM: Record<string, string> = {
   "It must end between 08:00 and 22:00, when people are awake.":
     "ሰዎች በሚነቁበት ጊዜ፣ ከጠዋቱ 2:00 እስከ ምሽቱ 4:00 ባለው ጊዜ ማብቃት አለበት።",
   "The most you'd pay can't be under your bid.": "የሚከፍሉት ከፍተኛ መጠን ከሰጡት ዋጋ በታች መሆን አይችልም።",
+  "This category isn't there any more.": "ይህ ምድብ ከአሁን በኋላ የለም።",
+  // Posts become items
+  "This is no longer in the list.": "ይህ ከአሁን በኋላ በዝርዝሩ ውስጥ የለም።",
+  "Say how many you have of each.": "ከእያንዳንዱ ስንት እንዳለዎት ይጻፉ።",
 };
 
 /** Sentences with a number in them (joined to AM_PATTERNS in i18n-errors.ts). */

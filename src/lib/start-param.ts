@@ -22,6 +22,7 @@
  *   pc_<32 characters>       signing in on a computer, from the code on its screen (2 Jan)
  *   auctions | auction_<10 characters>  the auctions page, or one auction (2 Jan); _c12 as above
  *   group_<10 characters>    people buying an item together (2 Jan)
+ *   manage_bole-mobile_posts  the items made from its posts (from the bot's answer, 2 Jan)
  *   manage_bole-mobile_auctions | _x12 | _groups  the shop's auctions, one of them, its buy together
  *   q_<words>                a search, its words in base64url (from the bot's answers, 1 Jan 2027)
  *   deals                    Deals day (from a message when it starts)
@@ -62,7 +63,8 @@ export type Entry =
         | "groups"
         | "deals"
         | "earn"
-        | "problems";
+        | "problems"
+        | "posts";
       auctionId?: number;
     }
   | { kind: "auctions" }
@@ -234,6 +236,7 @@ export function parseStartParam(raw: string | undefined): Entry {
     if (parts[2] === "messages") return { kind: "manage", code, page: "messages" };
     if (parts[2] === "auctions") return { kind: "manage", code, page: "auctions" };
     if (parts[2] === "groups") return { kind: "manage", code, page: "groups" };
+    if (parts[2] === "posts") return { kind: "manage", code, page: "posts" };
     const x = /^x([1-9]\d{0,8})$/.exec(parts[2]!);
     if (x) return { kind: "manage", code, auctionId: Number(x[1]) };
     const m = /^o([1-9]\d{0,8})$/.exec(parts[2]!);
@@ -387,6 +390,9 @@ export function manageAuctionLink(bot: string, code: string, auctionId: number):
 }
 export function manageGroupsLink(bot: string, code: string): string {
   return `https://t.me/${bot}?startapp=manage_${code}_groups`;
+}
+export function managePostsLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_posts`;
 }
 export function alertsLink(bot: string, alertId?: number): string {
   return `https://t.me/${bot}?startapp=alerts${alertId ? `_${alertId}` : ""}`;

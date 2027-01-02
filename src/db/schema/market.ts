@@ -23,6 +23,7 @@ import {
   varchar,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
+import type { Mark } from "../../lib/post-parse";
 import { orders, payments, products, shops, users, variants } from "./index";
 
 const ts = () => timestamp({ withTimezone: true });
@@ -1066,5 +1067,137 @@ export const orderProblems = pgTable(
     check("order_problems_reason", sql`${t.reason} in ('wrong', 'broken', 'missing', 'other')`),
     check("order_problems_answer", sql`${t.answer} in ('replace', 'refund', 'explain')`),
     check("order_problems_status", sql`${t.status} in ('open', 'answered', 'team', 'solved', 'closed')`),
+  ],
+);
+
+// ── Posts become items (services/posts.ts) ───────────────────
+
+/**
+ * Posts that arrived together, from one person's chat with the bot or from one connected channel.
+ * open → (asking which shop) → reading → done. The bot answers once for each.
+ */
+export const postBatches = pgTable(
+  "post_batches",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    /** Where they arrived: the person's own chat, or the channel. */
+    chatId: bigint({ mode: "number" }).notNull(),
+    /** Who sent them; null for a channel's own new posts. */
+    userId: person().references(() => users.id),
+    channelId: integer(),
+    /** The shop they are for, once known. */
+    shopId: integer().references(() => shops.id),
+    status: varchar({ length: 8 }).$type<"open" | "asking" | "reading" | "done">().notNull().default("open"),
+    /** Posts that gave no item: sent before, made by Yene Store, nothing for sale, over the limit. */
+    known: integer().notNull().default(0),
+    ours: integer().notNull().default(0),
+    nothing: integer().notNull().default(0),
+    over: integer().notNull().default(0),
+    tries: smallint().notNull().default(0),
+    lastAt: createdAt(),
+    lockedUntil: ts(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("post_batches_open_key")
+      .on(t.chatId)
+      .where(sql`${t.status} = 'open'`),
+    index("post_batches_due_idx")
+      .on(t.status, t.lastAt)
+      .where(sql`${t.status} <> 'done'`),
+    index("post_batches_user_idx").on(t.userId),
+    index("post_batches_shop_idx").on(t.shopId),
+    check("post_batches_status", sql`${t.status} in ('open', 'asking', 'reading', 'done')`),
+  ],
+);
+
+/** An item read from a post. Only the shop sees it until it is put on sale, which makes a product. */
+export const postItems = pgTable(
+  "post_items",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    batchId: integer(),
+    userId: person().references(() => users.id),
+    /** The channel the post stands in, so it is not posted there again as a new item. */
+    originChat: bigint({ mode: "number" }),
+    postedAt: ts(),
+    /** The post as written; emptied a month after the item is done with. */
+    words: varchar({ length: 4096 }).notNull().default(""),
+    marks: jsonb().$type<Mark[]>().notNull().default([]),
+    name: varchar({ length: 120 }).notNull().default(""),
+    priceSantim: santim(),
+    /** The post has several prices, or "from 500". */
+    unsure: boolean().notNull().default(false),
+    sizes: jsonb().$type<string[]>().notNull().default([]),
+    categoryId: integer(),
+    /** Keys of photos in storage, the first is the main one. */
+    photos: jsonb().$type<string[]>().notNull().default([]),
+    /** How many there are of each; null: asked when it is put on sale. */
+    pieces: integer(),
+    /** The name of an item that looks like the same one. */
+    sameAs: varchar({ length: 120 }),
+    /** Someone from the shop looked at it and saved it. */
+    checked: boolean().notNull().default(false),
+    status: varchar({ length: 8 }).$type<"waiting" | "done" | "skipped">().notNull().default("waiting"),
+    productId: integer(),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "post_items_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    index("post_items_shop_idx").on(t.shopId, t.status, t.id),
+    index("post_items_batch_idx").on(t.batchId),
+    index("post_items_product_idx").on(t.productId),
+    index("post_items_user_idx").on(t.userId),
+    check("post_items_status", sql`${t.status} in ('waiting', 'done', 'skipped')`),
+    check("post_items_price", sql`${t.priceSantim} is null or ${t.priceSantim} > 0`),
+    check("post_items_pieces", sql`${t.pieces} is null or ${t.pieces} >= 0`),
+  ],
+);
+
+/**
+ * One Telegram message of a batch. Kept for half a year (without its words), so a post sent twice,
+ * or an update Telegram sends again, never makes a second item.
+ */
+export const postMessages = pgTable(
+  "post_messages",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    batchId: integer()
+      .notNull()
+      .references(() => postBatches.id, { onDelete: "cascade" }),
+    chatId: bigint({ mode: "number" }).notNull(),
+    messageId: integer().notNull(),
+    /** The photos of one post have the same one. */
+    albumId: varchar({ length: 40 }),
+    /** The channel post this is, or is a copy of. */
+    originChat: bigint({ mode: "number" }),
+    originMessage: integer(),
+    postedAt: ts().notNull(),
+    words: varchar({ length: 4096 }),
+    /** Places Telegram shows crossed out. */
+    struck: jsonb().$type<[number, number][]>(),
+    /** Telegram's name for the photo. Its download address has the bot's key in it: never kept. */
+    fileId: varchar({ length: 255 }),
+    fileUid: varchar({ length: 64 }),
+    /** Made by Yene Store: never read again. */
+    ours: boolean().notNull().default(false),
+    read: boolean().notNull().default(false),
+    itemId: integer().references(() => postItems.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    uniqueIndex("post_messages_once").on(t.chatId, t.messageId),
+    index("post_messages_batch_idx").on(t.batchId),
+    index("post_messages_origin_idx").on(t.originChat, t.originMessage),
+    index("post_messages_album_idx").on(t.chatId, t.albumId),
+    index("post_messages_file_idx").on(t.fileUid),
+    index("post_messages_item_idx").on(t.itemId),
   ],
 );

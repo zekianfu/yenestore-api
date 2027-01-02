@@ -339,6 +339,69 @@ CREATE TABLE "order_problems" (
 	CONSTRAINT "order_problems_status" CHECK ("order_problems"."status" in ('open', 'answered', 'team', 'solved', 'closed'))
 );
 --> statement-breakpoint
+CREATE TABLE "post_batches" (
+	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "post_batches_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"chat_id" bigint NOT NULL,
+	"user_id" bigint,
+	"channel_id" integer,
+	"shop_id" integer,
+	"status" varchar(8) DEFAULT 'open' NOT NULL,
+	"known" integer DEFAULT 0 NOT NULL,
+	"ours" integer DEFAULT 0 NOT NULL,
+	"nothing" integer DEFAULT 0 NOT NULL,
+	"over" integer DEFAULT 0 NOT NULL,
+	"tries" smallint DEFAULT 0 NOT NULL,
+	"last_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"locked_until" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "post_batches_status" CHECK ("post_batches"."status" in ('open', 'asking', 'reading', 'done'))
+);
+--> statement-breakpoint
+CREATE TABLE "post_items" (
+	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "post_items_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"shop_id" integer NOT NULL,
+	"batch_id" integer,
+	"user_id" bigint,
+	"origin_chat" bigint,
+	"posted_at" timestamp with time zone,
+	"words" varchar(4096) DEFAULT '' NOT NULL,
+	"marks" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"name" varchar(120) DEFAULT '' NOT NULL,
+	"price_santim" bigint,
+	"unsure" boolean DEFAULT false NOT NULL,
+	"sizes" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"category_id" integer,
+	"photos" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"pieces" integer,
+	"same_as" varchar(120),
+	"checked" boolean DEFAULT false NOT NULL,
+	"status" varchar(8) DEFAULT 'waiting' NOT NULL,
+	"product_id" integer,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "post_items_status" CHECK ("post_items"."status" in ('waiting', 'done', 'skipped')),
+	CONSTRAINT "post_items_price" CHECK ("post_items"."price_santim" is null or "post_items"."price_santim" > 0),
+	CONSTRAINT "post_items_pieces" CHECK ("post_items"."pieces" is null or "post_items"."pieces" >= 0)
+);
+--> statement-breakpoint
+CREATE TABLE "post_messages" (
+	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "post_messages_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"batch_id" integer NOT NULL,
+	"chat_id" bigint NOT NULL,
+	"message_id" integer NOT NULL,
+	"album_id" varchar(40),
+	"origin_chat" bigint,
+	"origin_message" integer,
+	"posted_at" timestamp with time zone NOT NULL,
+	"words" varchar(4096),
+	"struck" jsonb,
+	"file_id" varchar(255),
+	"file_uid" varchar(64),
+	"ours" boolean DEFAULT false NOT NULL,
+	"read" boolean DEFAULT false NOT NULL,
+	"item_id" integer
+);
+--> statement-breakpoint
 CREATE TABLE "price_history" (
 	"id" bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "price_history_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
 	"shop_id" integer NOT NULL,
@@ -476,6 +539,9 @@ ALTER TABLE "plans" ADD COLUMN "tools" text[] DEFAULT '{}' NOT NULL;--> statemen
 ALTER TABLE "reports" ADD COLUMN "thing_id" integer;--> statement-breakpoint
 ALTER TABLE "reports" ADD COLUMN "thread_id" integer;--> statement-breakpoint
 ALTER TABLE "reviews" ADD COLUMN "photos" text[] DEFAULT '{}' NOT NULL;--> statement-breakpoint
+ALTER TABLE "shop_channels" ADD COLUMN "read_posts" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "shop_channels" ADD COLUMN "read_ask_first" boolean DEFAULT true NOT NULL;--> statement-breakpoint
+ALTER TABLE "shop_channels" ADD COLUMN "read_pieces" integer DEFAULT 1 NOT NULL;--> statement-breakpoint
 ALTER TABLE "variant_stock" ADD COLUMN "set_aside" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 ALTER TABLE "auctions" ADD CONSTRAINT "auctions_shop_id_shops_id_fk" FOREIGN KEY ("shop_id") REFERENCES "public"."shops"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "auctions" ADD CONSTRAINT "auctions_leader_id_users_id_fk" FOREIGN KEY ("leader_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -536,6 +602,13 @@ ALTER TABLE "order_problems" ADD CONSTRAINT "order_problems_buyer_id_users_id_fk
 ALTER TABLE "order_problems" ADD CONSTRAINT "order_problems_answered_by_users_id_fk" FOREIGN KEY ("answered_by") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "order_problems" ADD CONSTRAINT "order_problems_closed_by_users_id_fk" FOREIGN KEY ("closed_by") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "order_problems" ADD CONSTRAINT "order_problems_order_fk" FOREIGN KEY ("shop_id","order_id") REFERENCES "public"."orders"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "post_batches" ADD CONSTRAINT "post_batches_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "post_batches" ADD CONSTRAINT "post_batches_shop_id_shops_id_fk" FOREIGN KEY ("shop_id") REFERENCES "public"."shops"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "post_items" ADD CONSTRAINT "post_items_shop_id_shops_id_fk" FOREIGN KEY ("shop_id") REFERENCES "public"."shops"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "post_items" ADD CONSTRAINT "post_items_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "post_items" ADD CONSTRAINT "post_items_product_fk" FOREIGN KEY ("shop_id","product_id") REFERENCES "public"."products"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "post_messages" ADD CONSTRAINT "post_messages_batch_id_post_batches_id_fk" FOREIGN KEY ("batch_id") REFERENCES "public"."post_batches"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "post_messages" ADD CONSTRAINT "post_messages_item_id_post_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."post_items"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "price_history" ADD CONSTRAINT "price_history_variant_fk" FOREIGN KEY ("shop_id","variant_id") REFERENCES "public"."variants"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "question_messages" ADD CONSTRAINT "question_messages_thread_id_question_threads_id_fk" FOREIGN KEY ("thread_id") REFERENCES "public"."question_threads"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "question_messages" ADD CONSTRAINT "question_messages_author_id_users_id_fk" FOREIGN KEY ("author_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -606,6 +679,20 @@ CREATE INDEX "order_problems_shop_idx" ON "order_problems" USING btree ("shop_id
 CREATE INDEX "order_problems_status_idx" ON "order_problems" USING btree ("status","id");--> statement-breakpoint
 CREATE INDEX "order_problems_buyer_idx" ON "order_problems" USING btree ("buyer_id");--> statement-breakpoint
 CREATE INDEX "order_problems_photos_idx" ON "order_problems" USING gin ("photos");--> statement-breakpoint
+CREATE UNIQUE INDEX "post_batches_open_key" ON "post_batches" USING btree ("chat_id") WHERE "post_batches"."status" = 'open';--> statement-breakpoint
+CREATE INDEX "post_batches_due_idx" ON "post_batches" USING btree ("status","last_at") WHERE "post_batches"."status" <> 'done';--> statement-breakpoint
+CREATE INDEX "post_batches_user_idx" ON "post_batches" USING btree ("user_id");--> statement-breakpoint
+CREATE INDEX "post_batches_shop_idx" ON "post_batches" USING btree ("shop_id");--> statement-breakpoint
+CREATE INDEX "post_items_shop_idx" ON "post_items" USING btree ("shop_id","status","id");--> statement-breakpoint
+CREATE INDEX "post_items_batch_idx" ON "post_items" USING btree ("batch_id");--> statement-breakpoint
+CREATE INDEX "post_items_product_idx" ON "post_items" USING btree ("product_id");--> statement-breakpoint
+CREATE INDEX "post_items_user_idx" ON "post_items" USING btree ("user_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "post_messages_once" ON "post_messages" USING btree ("chat_id","message_id");--> statement-breakpoint
+CREATE INDEX "post_messages_batch_idx" ON "post_messages" USING btree ("batch_id");--> statement-breakpoint
+CREATE INDEX "post_messages_origin_idx" ON "post_messages" USING btree ("origin_chat","origin_message");--> statement-breakpoint
+CREATE INDEX "post_messages_album_idx" ON "post_messages" USING btree ("chat_id","album_id");--> statement-breakpoint
+CREATE INDEX "post_messages_file_idx" ON "post_messages" USING btree ("file_uid");--> statement-breakpoint
+CREATE INDEX "post_messages_item_idx" ON "post_messages" USING btree ("item_id");--> statement-breakpoint
 CREATE INDEX "price_history_variant_idx" ON "price_history" USING btree ("variant_id","at");--> statement-breakpoint
 CREATE INDEX "question_messages_thread_idx" ON "question_messages" USING btree ("thread_id","id");--> statement-breakpoint
 CREATE INDEX "question_messages_author_idx" ON "question_messages" USING btree ("author_id");--> statement-breakpoint

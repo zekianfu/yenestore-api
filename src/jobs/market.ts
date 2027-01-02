@@ -13,6 +13,7 @@ import { cleanDeals, tellStarted } from "../services/deals";
 import { cleanEarn, earnSweep } from "../services/earn";
 import { cleanIds } from "../services/id-check";
 import { cleanThings, thingsSweep } from "../services/things";
+import { cleanPosts } from "../services/posts";
 
 type Step = { name: string; run: (stop: () => boolean) => Promise<unknown> };
 
@@ -46,4 +47,5 @@ export async function cleanMarket(): Promise<void> {
   await cleanEarn();
   await cleanIds();
   await cleanThings();
+  await cleanPosts();
 }

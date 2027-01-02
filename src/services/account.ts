@@ -19,6 +19,7 @@ import { forgetBidder, owesAuction } from "./auctions";
 import { forgetInBans } from "./bans";
 import { forgetDeposit, hasDeposit } from "./deposit-wallet";
 import { forgetInEarn } from "./earn";
+import { forgetPoster } from "./posts";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
@@ -276,6 +277,7 @@ export async function deleteAccount(userId: number): Promise<void> {
     const open = [...(await forgetThings(tx, userId)), ...(await forgetReviewPhotos(tx, userId))];
     await forgetQuestions(tx, userId);
     files.push(...(await forgetProblems(tx, userId)));
+    await forgetPoster(tx, userId);
 
     const mine = sql`(select id from ${orders} where buyer_id = ${userId})`;
     const joins = sql`(select id from shop_invites where used_by = ${userId})`;

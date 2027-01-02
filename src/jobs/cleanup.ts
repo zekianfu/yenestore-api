@@ -140,6 +140,8 @@ async function usedKeys(folder: Folder, keys: string[], legacy: Set<string>) {
              or exists (select 1 from channel_posts cp
                         where cp.shop_id = split_part(k, '/', 2)::int and cp.photo_key = k)
              or exists (select 1 from ads a where a.picture_key = k)
+             or exists (select 1 from post_items pi
+                        where pi.shop_id = split_part(k, '/', 2)::int and pi.status = 'waiting' and pi.photos ? k)
              or exists (select 1 from shop_pages sp
                         where sp.shop_id = split_part(k, '/', 2)::int
                           and (position(k in sp.draft::text) > 0 or position(k in sp.live::text) > 0))`)

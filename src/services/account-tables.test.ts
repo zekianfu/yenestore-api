@@ -43,6 +43,8 @@ const DECIDED: Record<string, string> = {
   "question_messages.author_id":
     "the person's own threads are deleted; an answer given for a shop is the shop's",
   "saved_items.user_id": "deleted",
+  "post_batches.user_id": "deleted with their messages (forgetPoster)",
+  "post_items.user_id": "cleared; the item is the shop's (forgetPoster)",
   "strikes.user_id": "kept without the phone once it no longer counts (forgetInBans)",
   "strikes.decided_by": "a record of staff",
   "things.seller_id": "taken off sale, with the words, number and photos removed (forgetThings)",

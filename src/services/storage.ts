@@ -4,6 +4,7 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
+  PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
@@ -82,6 +83,22 @@ export async function createUpload(shopId: ShopId, kind: UploadKind, contentType
       ? `${env.S3_UPLOAD_URL}/${env.S3_BUCKET}`
       : env.S3_UPLOAD_URL;
   return { url: uploadUrl, fields, key, publicUrl: mediaUrl(key)! };
+}
+
+/** Saves a photo the server made itself (from a Telegram post, a copy), where the shop's own uploads go. */
+export async function savePhoto(shopId: ShopId, bytes: Buffer, like = ".webp"): Promise<string> {
+  const ext = /\.(jpg|png)$/.exec(like)?.[1] ?? "webp";
+  const key = `s/${shopId}/${FOLDER.product}/${randomUUID()}.${ext}`;
+  await requireStorage().send(
+    new PutObjectCommand({
+      Bucket: env.S3_BUCKET!,
+      Key: key,
+      Body: bytes,
+      ContentType: ext === "jpg" ? "image/jpeg" : `image/${ext}`,
+      CacheControl: "public, max-age=31536000, immutable",
+    }),
+  );
+  return key;
 }
 
 /**

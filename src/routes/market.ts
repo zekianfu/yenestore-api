@@ -20,6 +20,8 @@ import {
 import { auctionRoutes } from "./auctions";
 import { buy } from "./buy";
 import { deals } from "./deals";
+import { catalogueRoutes } from "./catalogue";
+import { postRoutes } from "./posts";
 import { body, idParam, positiveInt } from "./helpers";
 import { sell } from "./sell";
 
@@ -28,6 +30,8 @@ market.route("/", auctionRoutes);
 market.route("/", deals);
 market.route("/", buy);
 market.route("/", sell);
+market.route("/", postRoutes);
+market.route("/", catalogueRoutes);
 
 // ── Bans ─────────────────────────────────────────────────────
 
