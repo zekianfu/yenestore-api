@@ -35,6 +35,7 @@ import { AREAS, areasIn, CATEGORIES, categoryOf } from "../lib/find-words";
 import { newProductPublicId } from "../lib/ids";
 import { photoHash } from "../lib/photo-hash";
 import { sharedRateLimit } from "../lib/rate-limit";
+import { errorIn } from "../lib/i18n-errors";
 import { both, dayBoth, etbBoth, type Both } from "../lib/say";
 import { adminPaymentLink, adminThingLink, sellLink, thingLink } from "../lib/start-param";
 import { cutText, withoutNumbers } from "../lib/text";
@@ -298,6 +299,99 @@ async function checkers(conn: Conn) {
   return rows.map((r) => r.id);
 }
 
+/** What a seller can't put right: the money is sent by then, so it must go back. */
+const LOST_FEE =
+  "This can't go on sale now. We will send your fee back. The reason is in our message to you.";
+const cantGoOn = (err: ApiError) =>
+  [403, 409, 503].includes(err.status) &&
+  err.fields?.amount !== "Changed" &&
+  err.fields?.payment !== "Waiting";
+
+/**
+ * The fee was sent, and meanwhile the thing can't go on sale: the ID was refused, the person was
+ * banned, selling was paused. The money goes on the list to send back, with the reason.
+ */
+async function keepFee(
+  user: User,
+  thing: (tx: Tx) => Promise<Thing | null>,
+  fee: FeeInput,
+  why: ApiError,
+): Promise<never> {
+  const reason = why.message.slice(0, 200);
+  await db
+    .transaction(async (tx) => {
+      const t = await thing(tx);
+      if (!t) throw why;
+      await feeBack(
+        tx,
+        user,
+        t,
+        fee,
+        reason,
+        both(
+          `"${t.name}" can't go on sale now.\n\n${reason}\n\nWe will send your fee back.`,
+          `«${t.name}» አሁን ለሽያጭ ሊቀርብ አይችልም።\n\n${errorIn("am", reason)}\n\nክፍያዎን መልሰን እንልካለን።`,
+        ),
+      );
+    })
+    .catch((err) => {
+      if (isUniqueViolation(err, "payments_reference_key")) throw DUPLICATE();
+      // Nothing is kept: with another photo they can send it again, and hear the reason then.
+      if (isUniqueViolation(err, "thing_photos_key_unique"))
+        throw invalid("photos", "A photo is already on another thing. Take a new one.");
+      throw err;
+    });
+  throw new ApiError(409, "conflict", LOST_FEE, { fee: "Back" });
+}
+
+/** Writes down a fee that isn't needed, to check and send back, and tells both sides. */
+async function feeBack(
+  tx: Tx,
+  user: User,
+  t: { id: number; publicId: string; name: string },
+  fee: FeeInput,
+  note: string,
+  say: Both,
+) {
+  const [pay] = await tx
+    .insert(payments)
+    .values({
+      kind: "thing",
+      thingId: t.id,
+      amountSantim: fee.amountSantim,
+      method: fee.method,
+      reference: cleanReference(fee.reference),
+      receiptKey: fee.receiptKey,
+      submittedBy: user.id,
+      status: "to_refund",
+      note,
+    })
+    .returning({ id: payments.id });
+  await queueMessage(tx, {
+    chatId: user.id,
+    dedupeKey: `pay${pay!.id}:back:${user.id}`,
+    text: say,
+    buttons: [[{ text: both("Open", "ክፈት"), url: sellLink(BOT) }]],
+  });
+  const sum = etbBoth(fee.amountSantim);
+  for (const id of await checkers(tx))
+    await queueMessage(tx, {
+      chatId: id,
+      dedupeKey: `pay${pay!.id}:staff:${id}`,
+      text: both(
+        `Fee to send back: ${sum.en} for "${t.name}", sold without a shop. Check that it arrived, then send it back. ${note}`,
+        `የሚመለስ ክፍያ፦ ያለ ሱቅ ለሚሸጠው «${t.name}» ${sum.am}። መድረሱን ያረጋግጡና ይመልሱ። ${errorIn("am", note)}`,
+      ),
+      buttons: [[{ text: both("Check it", "ይመልከቱ"), url: adminPaymentLink(BOT, pay!.id) }]],
+    });
+}
+const FREE_NOW = "One of your free places is open, so this costs nothing.";
+const freeNow = (name: string) =>
+  both(
+    `You have a free place, so "${name}" costs nothing. We will send your fee back.`,
+    `ነፃ ቦታ ስላለዎት «${name}» ምንም አያስከፍልም። ክፍያዎን መልሰን እንልካለን።`,
+  );
+
 /** At most one message an hour to each checker, however many things come in. */
 async function tellCheckers(tx: Tx, thing: { id: number; name: string }) {
   const hour = Math.floor(Date.now() / 3_600_000);
@@ -324,8 +418,8 @@ const putPhotos = async (tx: Tx, thingId: number, keys: string[]) => {
 
 /** A new thing. Sent twice with the same form key, it is saved once. */
 export async function createThing(user: User, raw: ThingInput & { clientKey: string; fee?: FeeInput }) {
-  await requireOn("sell_one");
   mustHavePhone(user);
+  if (!raw.fee) await requireOn("sell_one");
   const sameForm = async (conn: Conn) => {
     const [had] = await conn
       .select({ publicId: things.publicId })
@@ -335,12 +429,14 @@ export async function createThing(user: User, raw: ThingInput & { clientKey: str
   };
   const had = await sameForm(db);
   if (had) return had;
-  await requireNotBanned(user, "sell");
+  if (!raw.fee) await requireNotBanned(user, "sell");
   const { fields, photos } = await cleanThing(user.id, raw);
   await checkReceipt(user.id, raw.fee);
   await sendLimit(user.id);
+  const row = { sellerId: user.id, phone: user.phone, ...fields, clientKey: raw.clientKey };
   try {
     return await db.transaction(async (tx) => {
+      if (raw.fee) await requireOn("sell_one", tx);
       await lockSeller(tx, user);
       const again = await sameForm(tx);
       if (again) return again;
@@ -349,24 +445,42 @@ export async function createThing(user: User, raw: ThingInput & { clientKey: str
       const [t] = await tx
         .insert(things)
         .values({
+          ...row,
           publicId: newProductPublicId(),
-          sellerId: user.id,
-          phone: user.phone,
-          ...fields,
           status: fee ? "unpaid" : "waiting",
           extra: fee !== null,
-          clientKey: raw.clientKey,
         })
         .returning();
       await putPhotos(tx, t!.id, photos);
       if (fee) await savePayment(tx, user, t!, fee);
       else await tellCheckers(tx, t!);
+      if (raw.fee && !fee) await feeBack(tx, user, t!, raw.fee, FREE_NOW, freeNow(t!.name));
       return t!.publicId;
     });
   } catch (err) {
     if (isUniqueViolation(err, "payments_reference_key")) throw DUPLICATE();
     if (isUniqueViolation(err, "thing_photos_key_unique"))
       throw invalid("photos", "A photo is already on another thing. Take a new one.");
+    if (raw.fee && err instanceof ApiError && cantGoOn(err))
+      return keepFee(
+        user,
+        async (tx) => {
+          const [t] = await tx
+            .insert(things)
+            .values({
+              ...row,
+              publicId: newProductPublicId(),
+              status: "declined",
+              note: err.message.slice(0, 300),
+            })
+            .onConflictDoNothing()
+            .returning();
+          if (t) await putPhotos(tx, t.id, photos);
+          return t ?? null;
+        },
+        raw.fee,
+        err,
+      );
     throw err;
   }
 }
@@ -469,11 +583,12 @@ const inDays = (days: number) => sql`now() + make_interval(days => ${days})`;
 
 /** Another 30 days, for one that ended or is about to. In a paid place, only once it ended. */
 export async function renewThing(user: User, publicId: string, fee?: FeeInput) {
-  await requireOn("sell_one");
   mustHavePhone(user);
+  if (!fee) await requireOn("sell_one");
   await checkReceipt(user.id, fee);
   return db
     .transaction(async (tx) => {
+      if (fee) await requireOn("sell_one", tx);
       await lockSeller(tx, user);
       const t = await mine(tx, user, publicId);
       const running = t.status === "live" && t.endsAt!.getTime() > Date.now();
@@ -486,7 +601,10 @@ export async function renewThing(user: User, publicId: string, fee?: FeeInput) {
           .select({ id: payments.id })
           .from(payments)
           .where(and(eq(payments.thingId, t.id), eq(payments.status, "waiting")));
-        if (waits) throw new ApiError(409, "conflict", "Your payment is already being checked.");
+        if (waits)
+          throw new ApiError(409, "conflict", "Your payment is already being checked.", {
+            payment: "Waiting",
+          });
       }
       await needId(tx, user);
       const paid = running ? null : await placeOrFee(tx, user, t.id, fee);
@@ -505,10 +623,13 @@ export async function renewThing(user: User, publicId: string, fee?: FeeInput) {
         .where(eq(things.id, t.id));
       if (paid) await savePayment(tx, user, t, paid);
       else if (status === "waiting") await tellCheckers(tx, t);
+      if (fee && !paid) await feeBack(tx, user, t, fee, FREE_NOW, freeNow(t.name));
       return { status };
     })
     .catch((err) => {
       if (isUniqueViolation(err, "payments_reference_key")) throw DUPLICATE();
+      if (fee && err instanceof ApiError && cantGoOn(err))
+        return keepFee(user, (tx) => mine(tx, user, publicId), fee, err);
       throw err;
     });
 }

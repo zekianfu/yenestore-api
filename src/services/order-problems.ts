@@ -41,6 +41,8 @@ import type { User } from "./users";
 export const PROBLEM_DAYS = 7;
 /** Without an answer from the shop, the buyer can ask Yene Store after this long. */
 export const WAIT_HOURS = 24;
+/** An answer the buyer says nothing about counts as agreed after this long. */
+export const ANSWER_DAYS = 7;
 export const MAX_PROBLEM_PHOTOS = 3;
 const PAGE = 30;
 const BOT = env.TELEGRAM_BOT_USERNAME;
@@ -301,7 +303,11 @@ export async function shopOpenProblems(shopId: number, conn: Conn = db): Promise
   return r?.n ?? 0;
 }
 
-/** Owner or manager (checked by the route). The answer can be changed until the problem is over. */
+/**
+ * Owner or manager (checked by the route). The answer can be changed until the problem is over, or for
+ * a week: then it counts as agreed (earn.ts). The week counts from the first answer, so changing it
+ * again and again puts nothing off.
+ */
 export async function shopAnswers(
   shopId: ShopId,
   userId: number,
@@ -320,6 +326,8 @@ export async function shopAnswers(
     if (!p) throw new ApiError(404, "not_found", "This problem wasn't found.");
     if (p.status === "solved" || p.status === "closed")
       throw new ApiError(409, "conflict", "This problem is already closed.");
+    if (p.status === "answered" && p.answeredAt!.getTime() < Date.now() - ANSWER_DAYS * 86_400_000)
+      throw new ApiError(409, "conflict", "Your answer is a week old. It can't be changed any more.");
     const [next] = await tx
       .update(orderProblems)
       .set({
@@ -328,7 +336,7 @@ export async function shopAnswers(
         answer: input.answer,
         answerNote: note,
         answeredBy: userId,
-        answeredAt: sql`now()`,
+        answeredAt: p.answeredAt ?? sql`now()`,
       })
       .where(eq(orderProblems.id, id))
       .returning();
@@ -340,7 +348,7 @@ export async function shopAnswers(
       data: { answer: input.answer },
     });
     const a = ANSWER_WORDS[input.answer];
-    await tellBuyer(tx, next!, `answer${next!.answeredAt!.getTime()}`, (n, shop) =>
+    await tellBuyer(tx, next!, `answer${Date.now()}`, (n, shop) =>
       both(
         `${shop} answered about order #${n}: ${a.en}${note ? `\n\n${note}` : ""}\n\nTell us when it's solved, or ask Yene Store to look.`,
         `${shop} ስለ ትዕዛዝ #${n} መልሷል፦ ${a.am}${note ? `\n\n${note}` : ""}\n\nሲፈታ ይንገሩን፤ ወይም የኔ ስቶር እንዲያየው ይጠይቁ።`,

@@ -99,6 +99,12 @@ describe("a problem with an order", () => {
       canTell: false,
       problem: { status: "answered", answer: "replace", answerNote: "Tomorrow", photos: 1 },
     });
+    // Changing the answer doesn't start the week again, and after it nothing changes any more.
+    const first = (await problem()).answeredAt;
+    expect((await call(owner, "POST", answer, { answer: "explain", note: "It was fine" })).status).toBe(200);
+    expect((await problem()).answeredAt).toEqual(first);
+    await db.update(orderProblems).set({ answeredAt: sql`now() - interval '8 days'` });
+    expect((await call(owner, "POST", answer, { answer: "refund" })).status).toBe(409);
     expect((await call(buyer, "POST", `${path()}/solved`, {})).status).toBe(200);
     expect((await call(buyer, "POST", `${path()}/team`, {})).status).toBe(409);
     expect((await call(owner, "POST", answer, { answer: "refund" })).status).toBe(409);

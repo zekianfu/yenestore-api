@@ -171,6 +171,9 @@ const PER_ROUND = 10;
 const PER_PAGE = 1000;
 /** What the process knows already, by the database's clock, and the life it was told in. */
 let told = { life: 0, at: "epoch", id: 0 };
+/** How often the storage failed on a photo since it last worked. */
+const failed = new Map<string, number>();
+const MAX_FAILS = 3;
 /** The life in which it was told everything there was, with few photos still to read. */
 let knows = 0;
 
@@ -236,6 +239,8 @@ export async function photoSweep(
   // First what was read before: after a restart that is nearly everything, and takes a moment.
   if (!(await tellNews(stop))) return 0;
   let done = 0;
+  let inARow = 0;
+  let missed = false;
   const some = await unread();
   for (const p of some) {
     if (stop()) break;
@@ -243,10 +248,18 @@ export async function photoSweep(
     try {
       bytes = await read(p.photo);
     } catch (err) {
-      // The storage doesn't answer: none of these is "not a photo". All are next again.
-      log.warn("photos of shops not read", { err });
-      break;
+      // None of these is "not a photo": they are next again. Only one that fails time after time while
+      // the others can be read is left for a day, so it doesn't hold up the rest.
+      const times = (failed.get(p.photo) ?? 0) + 1;
+      failed.set(p.photo, times);
+      log.warn("photo of a shop not read", { times, err });
+      if (times >= MAX_FAILS && (done > 0 || some.length === 1)) await keep(p, null);
+      else if (++inARow >= MAX_FAILS) break;
+      else missed = true;
+      continue;
     }
+    inARow = 0;
+    failed.delete(p.photo);
     const numbers = bytes ? await numbersOf(bytes) : null;
     // Busy or just gone: the same photo is next again.
     if (numbers === "busy") break;
@@ -254,7 +267,7 @@ export async function photoSweep(
     done++;
   }
   if (done === 0 && some.length > 0) return 0;
-  if ((done === 0 || (await tellNews(stop))) && some.length < PER_ROUND) knows = modelLife();
+  if ((done === 0 || (await tellNews(stop))) && some.length < PER_ROUND && !missed) knows = modelLife();
   return done;
 }
 
@@ -265,6 +278,7 @@ export const dropShopLooks = (tx: Tx, shopId: number) =>
 /** For tests. */
 export function forgetAnswers() {
   answered.clear();
+  failed.clear();
   told = { life: 0, at: "epoch", id: 0 };
   knows = 0;
 }

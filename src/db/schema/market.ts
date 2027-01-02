@@ -1195,6 +1195,8 @@ export const postMessages = pgTable(
     /** Made by Yene Store: never read again. */
     ours: boolean().notNull().default(false),
     read: boolean().notNull().default(false),
+    /** Its words went into the item: an edit of this one is read, one of its album's others isn't. */
+    said: boolean().notNull().default(false),
     itemId: integer().references(() => postItems.id, { onDelete: "cascade" }),
   },
   (t) => [

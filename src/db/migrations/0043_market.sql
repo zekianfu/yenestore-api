@@ -401,6 +401,7 @@ CREATE TABLE "post_messages" (
 	"file_uid" varchar(64),
 	"ours" boolean DEFAULT false NOT NULL,
 	"read" boolean DEFAULT false NOT NULL,
+	"said" boolean DEFAULT false NOT NULL,
 	"item_id" integer
 );
 --> statement-breakpoint

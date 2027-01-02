@@ -197,6 +197,8 @@ export async function decideId(
     throw new ApiError(422, "validation_failed", "Write the reason in a few words.", { note: "Needed" });
   if (staffId === userId) throw new ApiError(403, "forbidden", "Another person must decide about you.");
   const gone = await db.transaction(async (tx) => {
+    // The person first, as when they sell (lockPerson): the two never wait for each other in a circle.
+    await tx.execute(sql`select 1 from users where id = ${userId} for no key update`);
     const [row] = await tx.select().from(idChecks).where(eq(idChecks.userId, userId)).for("update");
     if (!row) throw new ApiError(404, "not_found", "This person sent no ID.");
     if (row.status !== "waiting") throw new ApiError(409, "conflict", "Someone already decided this.");

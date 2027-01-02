@@ -155,7 +155,7 @@ export async function keepPost(
 
 /**
  * A channel's post was changed. Not read yet: the new words are read. In the list and not looked at:
- * the item is read again. What the shop saved, or put on sale, stays as the shop has it.
+ * the item is read again. One that had no price and has one now is read as a new post. What the shop saved, or put on sale, stays as the shop has it.
  */
 export async function editedPost(m: Arrived): Promise<void> {
   if (m.ours) return;
@@ -174,14 +174,48 @@ export async function editedPost(m: Arrived): Promise<void> {
         .where(eq(postMessages.id, had.id));
       return;
     }
-    if (had.itemId === null || !words) return;
+    if (!words) return;
+    if (had.itemId === null) {
+      // It had nothing to sell, and now it has a name and a price: it is read again as a new post.
+      const r = readPost(words, m.struck);
+      const channel = await readingChannel(m.chatId, tx);
+      if (!channel || !had.fileId || r.priceSantim === null || r.name === "") return;
+      const [batch] = await tx
+        .insert(postBatches)
+        .values({ chatId: m.chatId, ...channel })
+        .onConflictDoUpdate({
+          target: postBatches.chatId,
+          targetWhere: sql`${postBatches.status} = 'open'`,
+          set: { lastAt: sql`clock_timestamp()` },
+        })
+        .returning({ id: postBatches.id });
+      await tx
+        .update(postMessages)
+        .set({
+          batchId: batch!.id,
+          read: false,
+          said: false,
+          words,
+          struck: m.struck.length ? m.struck : null,
+        })
+        .where(eq(postMessages.id, had.id));
+      return;
+    }
     const [item] = await tx
       .select()
       .from(postItems)
       .where(and(eq(postItems.id, had.itemId), eq(postItems.status, "waiting"), eq(postItems.checked, false)))
       .for("update");
-    // One of an album's other photos got words, or only a photo was changed.
+    // Only a photo was changed.
     if (!item || item.words === words) return;
+    // The item has the words of another message of the same post: these alone would wipe them.
+    const [other] = await tx
+      .select({ id: postMessages.id })
+      .from(postMessages)
+      .where(and(eq(postMessages.itemId, item.id), eq(postMessages.said, true), ne(postMessages.id, had.id)))
+      .limit(1);
+    if (other) return;
+    await tx.update(postMessages).set({ said: true }).where(eq(postMessages.id, had.id));
     const shopId = trustedShopId(item.shopId);
     const [shop] = await tx.select({ type: shops.type }).from(shops).where(eq(shops.id, shopId));
     const r = readPost(words, m.struck);
@@ -203,8 +237,11 @@ export async function editedPost(m: Arrived): Promise<void> {
 }
 
 /** The connected channel whose new posts become items, if this is one. */
-export async function readingChannel(chatId: number): Promise<{ channelId: number; shopId: number } | null> {
-  const [c] = await db
+export async function readingChannel(
+  chatId: number,
+  conn: Conn = db,
+): Promise<{ channelId: number; shopId: number } | null> {
+  const [c] = await conn
     .select({ channelId: shopChannels.id, shopId: shopChannels.shopId })
     .from(shopChannels)
     .where(
@@ -434,7 +471,7 @@ async function askWhichShop(
       await tx.update(postMessages).set({ batchId: asked.id }).where(eq(postMessages.batchId, batch.id));
       await tx
         .update(postBatches)
-        .set({ over: sql`${postBatches.over} + ${batch.over}` })
+        .set({ over: sql`${postBatches.over} + ${batch.over}`, lastAt: sql`now()` })
         .where(eq(postBatches.id, asked.id));
       await tx.delete(postBatches).where(eq(postBatches.id, batch.id));
       n = postsOf(await unread(id, tx)).length;
@@ -465,13 +502,37 @@ const settle = (conn: Conn, post: Message[], itemId: number | null = null) =>
   conn
     .update(postMessages)
     // Told apart from here on by its numbers; the words stay only with the item.
-    .set({ read: true, itemId, words: null, struck: null })
+    .set({
+      read: true,
+      itemId,
+      said: sql`coalesce(${postMessages.words}, '') <> ''`,
+      words: null,
+      struck: null,
+    })
     .where(
       inArray(
         postMessages.id,
         post.map((m) => m.id),
       ),
     );
+
+/** The channel changed it while its photos were fetched: it is read again, with the new words. */
+async function stillSame(tx: Tx, post: Message[]): Promise<void> {
+  const now = await tx
+    .select({ id: postMessages.id, words: postMessages.words, struck: postMessages.struck })
+    .from(postMessages)
+    .where(
+      inArray(
+        postMessages.id,
+        post.map((m) => m.id),
+      ),
+    )
+    .orderBy(asc(postMessages.id))
+    .for("update");
+  const text = (m: Pick<Message, "words" | "struck"> | undefined) => JSON.stringify([m?.words, m?.struck]);
+  if (post.some((m) => text(m) !== text(now.find((x) => x.id === m.id))))
+    throw new Error("the post was changed while it was read");
+}
 
 async function readOne(
   batch: Batch,
@@ -505,6 +566,7 @@ async function readOne(
       : r.priceSantim !== null;
   if (!sells || (await sentBefore(db, shopId, post, words))) {
     await db.transaction(async (tx) => {
+      await stillSame(tx, post);
       await settle(tx, post);
       await count(batch.id, sells ? "known" : "nothing", tx);
     });
@@ -518,6 +580,7 @@ async function readOne(
   // by the hourly photo cleaner (jobs/cleanup.ts): one place that looks at every use of a photo.
   const made = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`yenestore:posts:${shopId}`}))`);
+    await stillSame(tx, post);
     // Two copies can hold the same post in two batches.
     const known = await sentBefore(tx, shopId, post, words);
     const [waiting] = await tx
@@ -884,6 +947,12 @@ async function tellAboutChannel(tx: Tx, b: Batch, items: Item[]) {
   const title = channel!.title;
   const bot = env.TELEGRAM_BOT_USERNAME;
   const hour = addisHour();
+  const lost = b.failed
+    ? both(
+        `\n\n${b.failed === 1 ? "1 more post" : `${b.failed} more posts`} couldn't be read. Forward ${b.failed === 1 ? "it" : "them"} to me here, and I will try again.`,
+        `\n\nሌላ ${b.failed} ልጥፍ ሊነበብ አልቻለም። እዚህ ያስተላልፉልኝና እንደገና እሞክራለሁ።`,
+      )
+    : both("", "");
   if (!items.length) {
     for (const userId of await stockRecipients(shopId, tx))
       await queueMessage(tx, {
@@ -904,12 +973,12 @@ async function tellAboutChannel(tx: Tx, b: Batch, items: Item[]) {
       silent: hour >= 22 || hour < 7,
       text: sold.length
         ? both(
-            `On sale from your post in ${title}:\n${names}${wait ? `\n\n${wait} more ${wait === 1 ? "needs" : "need"} you.` : ""}`,
-            `በ${title} ካለው ልጥፍዎ ለሽያጭ የቀረበ፦\n${names}${wait ? `\n\nተጨማሪ ${wait} እርስዎን ይፈልጋል።` : ""}`,
+            `On sale from your post in ${title}:\n${names}${wait ? `\n\n${wait} more ${wait === 1 ? "needs" : "need"} you.` : ""}${lost.en}`,
+            `በ${title} ካለው ልጥፍዎ ለሽያጭ የቀረበ፦\n${names}${wait ? `\n\nተጨማሪ ${wait} እርስዎን ይፈልጋል።` : ""}${lost.am}`,
           )
         : both(
-            `New from your post in ${title}:\n${names}\n\nCheck it, then put it on sale.`,
-            `በ${title} ካለው ልጥፍዎ አዲስ፦\n${names}\n\nይመልከቱትና ለሽያጭ ያቅርቡ።`,
+            `New from your post in ${title}:\n${names}\n\nCheck it, then put it on sale.${lost.en}`,
+            `በ${title} ካለው ልጥፍዎ አዲስ፦\n${names}\n\nይመልከቱትና ለሽያጭ ያቅርቡ።${lost.am}`,
           ),
       buttons: [
         product && !wait && sold.length === 1

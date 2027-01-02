@@ -389,7 +389,8 @@ async function makeAuction(
   const rules = await auctionRules();
   if (Number.isNaN(ends.getTime()) || (!paid && ends.getTime() < begin + 59 * MINUTE))
     throw wrong("endsAt", "An auction takes at least an hour.");
-  if (!paid && ends.getTime() > begin + rules.maxDays * 24 * 60 * MINUTE + MINUTE)
+  // Once it is paid only the longest the rule can ever be: it may have been shortened meanwhile.
+  if (ends.getTime() > begin + (paid ? RULE_LIMITS.maxDays[1] : rules.maxDays) * 24 * 60 * MINUTE + MINUTE)
     throw new ApiError(422, "validation_failed", `An auction takes at most ${rules.maxDays} days.`, {
       endsAt: "Check",
     });

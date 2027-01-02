@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import sharp from "sharp";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
@@ -457,6 +457,37 @@ describe("one more, for a fee", () => {
     await expect(deleteAccount(seller.id)).rejects.toMatchObject({ status: 409 });
     expect((await call(admin, "POST", `/admin/payments/${p.id}/refunded`)).status).toBe(200);
     expect(await messages(seller)).toContain("We sent back your payment");
+  });
+
+  it("never loses a fee that was sent: what can't go on sale is written down to send back", async () => {
+    const lost = { message: expect.stringContaining("We will send your fee back") as string };
+    const back = async (reason: string) => {
+      const [p] = await db.select().from(payments).orderBy(desc(payments.id)).limit(1);
+      expect(p).toMatchObject({ kind: "thing", status: "to_refund", note: reason, submittedBy: seller.id });
+      expect(await messages(reviewer)).toContain("Check that it arrived, then send it back");
+      expect(await messages(seller)).toContain(reason);
+      return p!;
+    };
+    const id = await createThing(seller, await phone(seller, { fee: await fee() }));
+    await rejectPayment((await waiting()).id, reviewer.id, "No such number");
+    await setSwitch(admin.id, "sell_one", false, null);
+    await expect(renewThing(seller, id, await fee(5_000, "TX1001"))).rejects.toMatchObject(lost);
+    await back("Selling one thing is paused for now. Please try again later.");
+    await setSwitch(admin.id, "sell_one", true, null);
+    await db.update(idChecks).set({ status: "declined" });
+    const form = await phone(seller, { fee: await fee(5_000, "TX1002") });
+    await expect(createThing(seller, form)).rejects.toMatchObject(lost);
+    const p = await back("Send a photo of your ID first.");
+    const [kept] = await db.select().from(things).where(eq(things.id, p.thingId!));
+    expect(kept).toMatchObject({ status: "declined", extra: false, ok: false });
+    // The same form sent again changes nothing.
+    expect(await createThing(seller, form)).toBe(kept!.publicId);
+    expect((await row(id)).status).toBe("unpaid");
+    await db.update(idChecks).set({ status: "approved" });
+    await setSellSettings(admin.id, { free: 9, feeSantim: 5_000 });
+    expect(await renewThing(seller, id, await fee(5_000, "TX1003"))).toEqual({ status: "waiting" });
+    expect(await messages(seller)).toContain("costs nothing. We will send your fee back.");
+    expect(await db.select().from(payments).where(eq(payments.status, "to_refund"))).toHaveLength(3);
   });
 
   it("a no with the money back, and paying again after the 30 days", async () => {

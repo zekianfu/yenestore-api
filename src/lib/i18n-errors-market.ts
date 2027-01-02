@@ -8,6 +8,10 @@ export const MARKET_AM: Record<string, string> = {
     "ለጊዜው በዚህ መሳተፍ አይችሉም። ምክንያቱንና እስከ መቼ እንደሆነ በቅንብሮች ይመልከቱ።",
   "Yene Store hid this product, so it can't be copied.": "የኔ ስቶር ይህን ዕቃ ስለደበቀው መቅዳት አይቻልም።",
   "Your shop can't use this for now.": "ሱቅዎ ለጊዜው ይህን መጠቀም አይችልም።",
+  "This can't go on sale now. We will send your fee back. The reason is in our message to you.":
+    "ይህ አሁን ለሽያጭ ሊቀርብ አይችልም። ክፍያዎን መልሰን እንልካለን። ምክንያቱ በላክንልዎት መልእክት ውስጥ አለ።",
+  "One of your free places is open, so this costs nothing.": "ነፃ ቦታ ስላለዎት ይህ ምንም አያስከፍልም።",
+  "Your answer is a week old. It can't be changed any more.": "መልስዎ አንድ ሳምንት ሆኖታል። ከእንግዲህ ሊቀየር አይችልም።",
   "Choose what it covers.": "ምን እንደሚያካትት ይምረጡ።",
   "You can't ban yourself.": "እራስዎን ማገድ አይችሉም።",
   "Person not found.": "ሰውየው አልተገኘም።",

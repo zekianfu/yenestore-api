@@ -326,6 +326,26 @@ describe("the shops' photos", () => {
     expect(await sweep()).toBe(3);
   });
 
+  it("are not held up by one that can never be read", async () => {
+    await setSwitch(admin.id, "photo_search", true, null);
+    await sweep();
+    const all = await db.select({ url: productPhotos.url }).from(productPhotos);
+    const bad = all[all.length - 1]!.url;
+    const round = () =>
+      photoSweep(
+        () => false,
+        async (key) => {
+          if (key === bad) throw new Error("storage");
+          return Buffer.from(key);
+        },
+      );
+    expect(await round()).toBe(2);
+    expect(await db.select().from(productLooks)).toHaveLength(2);
+    await round();
+    await round();
+    expect(await db.select().from(productLooks)).toHaveLength(3);
+  });
+
   it("are told again to a model that started anew", async () => {
     await on();
     expect(model.has.size).toBe(3);

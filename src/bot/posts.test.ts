@@ -23,6 +23,7 @@ import { setBilling } from "../services/billing";
 import { channelSweep } from "../services/channels";
 import { deleteProduct } from "../services/manage-catalogue";
 import {
+  editedPost,
   cleanPosts,
   dropShopPosts,
   forgetPoster,
@@ -568,6 +569,71 @@ describe("a connected channel's new posts", () => {
     expect((await items())[0]).toMatchObject({ name: "Silk scarf", priceSantim: 65_000 });
     await edit(77, { caption: "Never seen 5 birr" });
     expect(await items()).toHaveLength(1);
+    // A post without a price is nothing to sell, until the channel adds one.
+    await inChannel(5, { photo: photo("c5"), caption: "New scarves came" });
+    await read();
+    expect(await items()).toHaveLength(1);
+    await edit(5, { caption: "Wool scarf 700 birr" });
+    await read();
+    expect((await items())[1]).toMatchObject({ name: "Wool scarf", priceSantim: 70_000, status: "waiting" });
+  });
+
+  it("keep an album's item when another of its photos gets words", async () => {
+    await connect({ readPosts: true });
+    const edit = (post: number, caption: string) =>
+      bot.handleUpdate({
+        update_id: ++update,
+        edited_channel_post: {
+          message_id: post,
+          date: 1_800_000_000,
+          edit_date: 1_800_000_060,
+          chat: { id: CHANNEL, type: "channel", title: "Selam Habesha" },
+          media_group_id: "album",
+          photo: photo(`c${post}`),
+          caption,
+        },
+      } as never);
+    await inChannel(1, { photo: photo("c1"), media_group_id: "album", caption: "Scarf 500 birr" });
+    await inChannel(2, { photo: photo("c2"), media_group_id: "album" });
+    await read();
+    await edit(2, "also in red");
+    expect(await items()).toMatchObject([{ name: "Scarf", priceSantim: 50_000 }]);
+    await edit(1, "Scarf 600 birr");
+    expect(await items()).toMatchObject([{ name: "Scarf", priceSantim: 60_000 }]);
+  });
+
+  it("are read again when they change while they are read, and the shop hears of one that failed", async () => {
+    await connect({ readPosts: true });
+    await inChannel(1, { photo: photo("c1"), caption: "Scarf 500 birr" });
+    let once = true;
+    const slow: PostTools = {
+      ...tools,
+      photo: async (id) => {
+        if (once) {
+          once = false;
+          await editedPost({
+            chatId: CHANNEL,
+            messageId: 1,
+            albumId: null,
+            originChat: CHANNEL,
+            originMessage: 1,
+            postedAt: new Date(),
+            words: "Scarf 600 birr",
+            struck: [],
+            file: null,
+            ours: false,
+          });
+        }
+        return tools.photo(id);
+      },
+    };
+    await db.execute(sql`update post_batches set last_at = last_at - interval '1 minute'`);
+    await postSweep(slow);
+    expect(await items()).toEqual([]);
+    await db.execute(sql`update post_batches set locked_until = null, failed = 1`);
+    await postSweep(slow);
+    expect(await items()).toMatchObject([{ name: "Scarf", priceSantim: 60_000 }]);
+    expect((await said(owner))[0]!.text).toContain("1 more post couldn't be read.");
   });
 
   it("go on sale at once when the shop doesn't want to be asked", async () => {

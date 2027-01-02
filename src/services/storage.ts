@@ -410,8 +410,8 @@ export async function fetchPublicImage(key: string): Promise<Buffer | null> {
     return Buffer.from(await got.Body.transformToByteArray());
   } catch (err) {
     const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
-    // Not there, or not for us: asking again changes nothing.
-    if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) return null;
+    // Not there: asking again changes nothing. A refused key (401, 403) says nothing about the photo.
+    if (status === 400 || status === 404 || status === 410) return null;
     throw err;
   }
 }

@@ -1,5 +1,5 @@
 {
-  "id": "4134185c-29a9-40c1-aeb2-ef0bda4747dc",
+  "id": "6622f394-46b1-421a-8aee-f7cdd3ba8d25",
   "prevId": "0a65df75-b4e1-4e4e-bf7d-1fb0bb0dc7ab",
   "version": "7",
   "dialect": "postgresql",
@@ -14416,6 +14416,13 @@
         },
         "read": {
           "name": "read",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "said": {
+          "name": "said",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,
