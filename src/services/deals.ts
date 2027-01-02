@@ -79,8 +79,10 @@ const dayView = (d: Day) => ({
   topPlaces: d.topPlaces,
 });
 
+// "products.id" in words: in a select from one table Drizzle writes only "id", which would be the
+// photo's own.
 const photoOf = sql<string | null>`(select ${productPhotos.url} from ${productPhotos}
-  where ${productPhotos.productId} = ${products.id} order by ${productPhotos.sort} limit 1)`;
+  where ${productPhotos.productId} = products.id order by ${productPhotos.sort} limit 1)`;
 
 /** Top places taken on a day: paid and confirmed, or paid and being checked. */
 const topsOf = (dealId: number | SQL) => sql<number>`(
@@ -598,9 +600,9 @@ export async function dealChoices(shopId: ShopId, dealId: number, q?: string) {
       publicId: products.publicId,
       name: products.name,
       photo: photoOf,
-      left: sql<number>`coalesce((select sum(${variantStock.onHand} - ${variantStock.held}) from ${variantStock}
-        join ${variants} on ${variants.id} = ${variantStock.variantId}
-        where ${variants.productId} = ${products.id} and ${variants.active}), 0)::int`,
+      left: sql<number>`coalesce((select sum(s.on_hand - s.held) from variant_stock s
+        join variants v on v.id = s.variant_id
+        where v.product_id = products.id and v.active), 0)::int`,
     })
     .from(products)
     .where(

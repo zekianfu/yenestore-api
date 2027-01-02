@@ -14,6 +14,7 @@ import {
   plans,
   platformStaff,
   priceHistory,
+  productPhotos,
   products,
   shopFollows,
   shopMembers,
@@ -121,6 +122,20 @@ const top = (who: User, s: TestShop, itemId: number, extra: object = {}) =>
     amountSantim: 50_000,
     ...extra,
   });
+
+describe("choosing items", () => {
+  it("shows each item with its own photo and its own number left", async () => {
+    const id = await day();
+    const [belt] = await db.select().from(products).where(eq(products.publicId, hana.productPublicIds[2]!));
+    await db.insert(productPhotos).values({ shopId: hana.shopId, productId: belt!.id, url: "p/belt.jpg" });
+    const { body } = await call(owner, "GET", `/manage/hana-bags/deals/${id}/choices`);
+    expect(body.items.map((i: Json) => [i.name, i.left])).toEqual([
+      ["Belt", 5],
+      ["Purse", 5],
+      ["Tote", 60],
+    ]);
+  });
+});
 
 describe("the team's days", () => {
   it("are made by the main admins only, logged, and never at the same time", async () => {

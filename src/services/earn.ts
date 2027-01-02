@@ -62,8 +62,10 @@ const VISIT_DAYS = 7;
 const later = (at: Date, days: number) => new Date(at.getTime() + days * 86_400_000);
 const invalid = (message: string, field: string) =>
   new ApiError(422, "validation_failed", message, { [field]: "Invalid" });
+// "products.id" in words: in a select from one table Drizzle writes only "id", which would be the
+// photo's own.
 const photoOf = sql<string | null>`(select ${productPhotos.url} from ${productPhotos}
-  where ${productPhotos.productId} = ${products.id} order by ${productPhotos.sort} limit 1)`;
+  where ${productPhotos.productId} = products.id order by ${productPhotos.sort} limit 1)`;
 
 // ── What an earning is worth now ─────────────────────────────
 
