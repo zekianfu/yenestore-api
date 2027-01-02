@@ -582,6 +582,11 @@ export const variantStock = pgTable(
     branchId: integer().notNull(),
     onHand: integer().notNull().default(0),
     held: integer().notNull().default(0),
+    /**
+     * The part of `held` that is put aside for an auction or a group (services/set-aside.ts).
+     * Only the "many people are ordering this" rule leaves it out.
+     */
+    setAside: integer().notNull().default(0),
     updatedAt: createdAt(),
   },
   (t) => [
@@ -596,6 +601,7 @@ export const variantStock = pgTable(
       columns: [t.shopId, t.branchId],
       foreignColumns: [branches.shopId, branches.id],
     }),
+    check("variant_stock_set_aside", sql`${t.setAside} >= 0`),
     check("variant_stock_amounts", sql`${t.onHand} >= 0 and ${t.held} >= 0 and ${t.held} <= ${t.onHand}`),
     index("variant_stock_updated_idx").on(t.updatedAt),
   ],
@@ -658,6 +664,8 @@ export const orders = pgTable(
     buyerReceivedAt: ts(),
     /** A key the app makes once per checkout, so sending the same order twice makes it once. */
     clientKey: varchar({ length: 40 }),
+    /** cart, or an order the server made from a full group or an auction that was won. */
+    source: varchar({ length: 8 }).$type<"cart" | "group" | "auction">().notNull().default("cart"),
   },
   (t) => [
     index("orders_channel_post_idx")
@@ -765,6 +773,12 @@ export const orderItems = pgTable(
     lineTotalSantim: bigint({ mode: "number" }).notNull(),
     /** What one cost the shop when the order was delivered (the sale). Null = not known then. */
     unitCostSantim: bigint({ mode: "number" }),
+    /** The normal price then, when the buyer paid a special one. */
+    normalPriceSantim: bigint({ mode: "number" }),
+    /** Why the price was special: deal, wholesale, group or auction. Null = the normal price. */
+    priceKind: varchar({ length: 10 }).$type<"deal" | "wholesale" | "group" | "auction">(),
+    /** The Deals day item it was bought from: "42 of 60 sold". No foreign key: only counted. */
+    dealItemId: integer(),
   },
   (t) => [
     foreignKey({
@@ -778,6 +792,9 @@ export const orderItems = pgTable(
       foreignColumns: [variants.shopId, variants.id],
     }),
     index("order_items_order_idx").on(t.orderId),
+    index("order_items_deal_idx")
+      .on(t.dealItemId)
+      .where(sql`${t.dealItemId} is not null`),
     check(
       "order_items_amounts",
       sql`${t.qty} > 0 and ${t.unitPriceSantim} > 0 and ${t.lineTotalSantim} = ${t.unitPriceSantim} * ${t.qty}`,
@@ -974,6 +991,9 @@ export const auditLog = pgTable(
 // ── Paywall ──────────────────────────────────────────────────
 
 /** Plans shops pay for (prices set by the super admin). Hidden plans stay on shops already on them. */
+/** Tools a plan can include; the team can also make each one free for every shop. */
+export const PAID_TOOLS = ["group", "deals", "earn", "wholesale", "auction"] as const;
+export type PaidTool = (typeof PAID_TOOLS)[number];
 export const plans = pgTable("plans", {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
   name: varchar({ length: 40 }).notNull(),
@@ -994,6 +1014,8 @@ export const plans = pgTable("plans", {
   channelPosts: boolean().notNull().default(false),
   /** "What people search for" (services/find-stats.ts). */
   searchWords: boolean().notNull().default(false),
+  /** Paid tools of the marketplace round in this plan (services/tools.ts). */
+  tools: text().array().$type<PaidTool[]>().notNull().default([]),
   /** Offered to owners choosing a plan. */
   active: boolean().notNull().default(true),
   sort: smallint().notNull().default(0),
@@ -2149,3 +2171,6 @@ export const shopSearchWords = pgTable(
   },
   (t) => [primaryKey({ columns: [t.shopId, t.day, t.words] }), index("shop_search_words_day_idx").on(t.day)],
 );
+
+// The marketplace round: special prices, bans, and what is built on them.
+export * from "./market";

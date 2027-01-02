@@ -4,6 +4,8 @@
  *
  * The Amharic is a first draft and needs a native speaker's read before buyers see it.
  */
+import { MARKET_AM } from "./i18n-errors-market";
+
 type Lang = "am" | "en";
 
 export function langOf(header: string | undefined | null): Lang {
@@ -727,4 +729,5 @@ export function fieldsIn(lang: Lang, fields: Record<string, unknown> | undefined
 }
 
 /** For the tests: every fixed message has an Amharic line. */
+Object.assign(AM, MARKET_AM);
 export const AM_MESSAGES = AM;

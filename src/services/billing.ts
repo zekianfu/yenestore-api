@@ -9,7 +9,17 @@
 import { and, asc, count, desc, eq, inArray, lte, ne, sql } from "drizzle-orm";
 import { db, type Conn, type Tx } from "../db";
 import { onOrWasOnTeam } from "./own-shop";
-import { auditLog, payments, platformSettings, platformStaff, plans, shopMembers, shops } from "../db/schema";
+import {
+  auditLog,
+  PAID_TOOLS,
+  payments,
+  platformSettings,
+  platformStaff,
+  plans,
+  shopMembers,
+  shops,
+  type PaidTool,
+} from "../db/schema";
 import { inShop, trustedShopId, type ShopId } from "../db/scope";
 import { env } from "../env";
 import { isUniqueViolation } from "../lib/db-errors";
@@ -46,6 +56,8 @@ export interface BillingSettings {
   freeFollowerReach: number | null;
   /** Posting in the shop's own channels and groups is free for every shop, whatever its plan. */
   channelsFree: boolean;
+  /** Tools of the marketplace round that are free for every shop, whatever its plan. */
+  freeTools: PaidTool[];
   payTo: PayTo;
 }
 
@@ -66,6 +78,7 @@ export const BILLING_DEFAULTS: BillingSettings = {
   graceDays: 3,
   freeFollowerReach: null,
   channelsFree: false,
+  freeTools: [],
   payTo: NO_PAY_TO,
 };
 /** The most a follower limit can be: far above any real shop. */
@@ -93,6 +106,7 @@ function parse(raw: unknown): BillingSettings {
         ? (v.freeFollowerReach as number)
         : null,
     channelsFree: v.channelsFree === true,
+    freeTools: PAID_TOOLS.filter((t) => Array.isArray(v.freeTools) && v.freeTools.includes(t)),
     payTo: {
       telebirrNumber: str(p.telebirrNumber, 20),
       telebirrName: str(p.telebirrName, 60),
@@ -123,6 +137,7 @@ export interface BillingPatch {
   graceDays?: number;
   freeFollowerReach?: number | null;
   channelsFree?: boolean;
+  freeTools?: PaidTool[];
   payTo?: Partial<Record<keyof PayTo, string | null>>;
 }
 
@@ -167,6 +182,8 @@ export async function setBilling(actorId: number, patch: BillingPatch) {
       next.freeFollowerReach = r;
     }
     if (patch.channelsFree !== undefined) next.channelsFree = patch.channelsFree;
+    if (patch.freeTools !== undefined)
+      next.freeTools = PAID_TOOLS.filter((t) => patch.freeTools!.includes(t));
     if (patch.payTo) {
       const limits: Record<keyof PayTo, number> = {
         telebirrNumber: 20,
@@ -273,6 +290,7 @@ export async function setBilling(actorId: number, patch: BillingPatch) {
         graceDays: next.graceDays,
         freeFollowerReach: next.freeFollowerReach,
         channelsFree: next.channelsFree,
+        freeTools: next.freeTools,
         methods: payMethods(next),
         ...(reopened.length ? { reopenedShops: reopened.length } : {}),
       },
@@ -306,6 +324,8 @@ export interface PlanInput {
   ownerTools?: boolean;
   /** Left out by an older app: the plan keeps what it had. */
   channelPosts?: boolean;
+  /** Left out by an older app: the plan keeps what it had. */
+  tools?: PaidTool[];
   active: boolean;
   sort: number;
 }
@@ -365,6 +385,7 @@ export async function savePlan(actorId: number, id: number | null, raw: PlanInpu
           followerReach: p.followerReach === undefined ? cur.followerReach : p.followerReach,
           ownerTools: p.ownerTools ?? cur.ownerTools,
           channelPosts: p.channelPosts ?? cur.channelPosts,
+          tools: p.tools ?? cur.tools,
           updatedAt: sql`now()`,
         })
         .where(eq(plans.id, id))
@@ -459,6 +480,7 @@ export async function planLimits(shopId: ShopId, conn: Conn = db) {
       hideOtherShops: plans.hideOtherShops,
       ownerTools: plans.ownerTools,
       channelPosts: plans.channelPosts,
+      tools: plans.tools,
       name: plans.name,
     })
     .from(shops)
@@ -476,6 +498,12 @@ export async function planAllowsTools(shopId: ShopId, conn: Conn = db) {
 export async function planAllowsChannels(shopId: ShopId, conn: Conn = db) {
   if ((await getBilling(conn)).channelsFree) return true;
   return (await planLimits(shopId, conn))?.channelPosts ?? true;
+}
+
+/** A paid tool of the marketplace round: in the shop's plan, or made free for everyone. */
+export async function planAllows(shopId: ShopId, tool: PaidTool, conn: Conn = db) {
+  if ((await getBilling(conn)).freeTools.includes(tool)) return true;
+  return (await planLimits(shopId, conn))?.tools.includes(tool) ?? true;
 }
 
 // ── Payments ─────────────────────────────────────────────────

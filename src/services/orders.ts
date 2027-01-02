@@ -23,7 +23,10 @@ import { maskPhone } from "../lib/text";
 import { keepOrderCosts, moneySettings } from "./money";
 import { deliveryFee } from "./manage-delivery";
 import { postBehindOrder } from "./channels";
+import { addStrike } from "./bans";
 import { useDiscount } from "./discounts";
+import { priceLines } from "./prices";
+import { handOver } from "./set-aside";
 import * as msg from "./messages";
 import { cancelJobs, queueMessage, scheduleJob } from "./queue";
 import { alertRecipients, defaultBranchId, stockRecipients, type Shop } from "./shops";
@@ -71,6 +74,22 @@ export interface PlaceOrderInput {
   saveAddress?: boolean;
 }
 
+/**
+ * An order the server makes itself, from a full group or an auction that was won: one line at a
+ * price fixed when the person joined or won, and a piece already put aside for them. The limits for
+ * carts (open orders, cancels in a day, pieces of one item, blocks by this shop's "busy" rule) and
+ * discount codes don't apply. Its piece stays held until the shop confirms or the order is cancelled.
+ */
+export interface SpecialOrder {
+  source: "group" | "auction";
+  variantId: number;
+  qty: number;
+  unitPriceSantim: number;
+  normalPriceSantim: number;
+  /** The transaction that also closes the group or the auction. */
+  tx: Tx;
+}
+
 const minutes = (n: number) => new Date(Date.now() + n * 60_000);
 
 // ── Placing an order ─────────────────────────────────────────
@@ -105,10 +124,16 @@ export async function lastDeliveryZone(shopId: ShopId, buyerId: number): Promise
   return row?.zoneId ?? null;
 }
 
-export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input: PlaceOrderInput) {
+export async function placeOrder(
+  shop: Shop,
+  shopId: ShopId,
+  buyer: User,
+  input: PlaceOrderInput,
+  special?: SpecialOrder,
+) {
   // A checkout sent again after its answer was lost gets its order back before any other check,
   // so a shop paused or a limit changed in between can't turn a placed order into an error.
-  if (input.clientKey) {
+  if (input.clientKey && !special) {
     const [same] = await db
       .select()
       .from(orders)
@@ -124,14 +149,14 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
   // Cars, rentals and houses are asked about, never put in a cart (kinds.png).
   if ((await kindOf(shop.type)).mode === "ask")
     throw new ApiError(409, "conflict", "This shop takes requests, not orders. Ask about the item instead.");
-  await requireOn("ordering");
+  await requireOn("ordering", special?.tx ?? db);
   const phone = buyer.phone;
   if (!phone || !buyer.phoneVerifiedAt) {
     throw new ApiError(422, "phone_required", "Share your phone number so the shop can reach you.");
   }
-  if (input.fulfilment === "delivery") await requireOn("delivery");
+  if (input.fulfilment === "delivery") await requireOn("delivery", special?.tx ?? db);
   // A first order anywhere on Yene Store counts as a new buyer.
-  if (!(await isOn("new_buyers"))) {
+  if (!special && !(await isOn("new_buyers"))) {
     const [before] = await db
       .select({ id: orders.id })
       .from(orders)
@@ -154,16 +179,19 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
       `At most ${RULES.maxLinesPerOrder} different items per order.`,
     );
   }
-  for (const [variantId, w] of wanted) {
-    if (w.qty > shop.maxQtyPerItem) {
-      throw new ApiError(422, "validation_failed", `At most ${shop.maxQtyPerItem} of one item.`, {
-        variantId,
-      });
-    }
+  // Above the shop's usual limit only what has wholesale prices can go (checked again below).
+  if (!special && [...wanted.values()].some((w) => w.qty > shop.maxQtyPerItem)) {
+    const lines = [...wanted].map(([variantId, w]) => ({ variantId, qty: w.qty }));
+    const most = await priceLines(shopId, lines);
+    for (const [variantId, w] of wanted)
+      if (w.qty > Math.max(shop.maxQtyPerItem, most.get(variantId)?.maxQty ?? 0))
+        throw new ApiError(422, "validation_failed", `At most ${shop.maxQtyPerItem} of one item.`, {
+          variantId,
+        });
   }
 
   const attempt = () =>
-    db.transaction(async (tx) => {
+    (special?.tx ?? db).transaction(async (tx) => {
       // One buyer's orders are placed one at a time, so sending several at once can't get past
       // the open-orders limit below (the count would otherwise not see the other, uncommitted ones).
       // "No key" update: it still makes this buyer's orders wait for each other, but doesn't make a
@@ -193,7 +221,7 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
         .select({ n: count() })
         .from(orders)
         .where(inShop(orders.shopId, shopId, eq(orders.buyerId, buyer.id), inArray(orders.status, OPEN)));
-      if ((open?.n ?? 0) >= RULES.maxOpenOrdersPerShop) {
+      if (!special && (open?.n ?? 0) >= RULES.maxOpenOrdersPerShop) {
         throw new ApiError(
           409,
           "too_many_open_orders",
@@ -213,7 +241,7 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
             sql`${orders.cancelledAt} > now() - interval '24 hours'`,
           ),
         );
-      if ((cancels?.n ?? 0) >= RULES.buyerCancelsPerDay) {
+      if (!special && (cancels?.n ?? 0) >= RULES.buyerCancelsPerDay) {
         throw new ApiError(
           429,
           "too_many_cancels",
@@ -231,6 +259,7 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
           active: variants.active,
           productName: products.name,
           productStatus: products.status,
+          deletedAt: products.deletedAt,
         })
         .from(variants)
         .innerJoin(products, and(eq(products.shopId, variants.shopId), eq(products.id, variants.productId)))
@@ -239,23 +268,61 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
 
       const gone = ids.filter((id) => {
         const r = byId.get(id);
-        return !r || !r.active || r.productStatus !== "active";
+        // What was won or joined is sold even if the shop has hidden the item since.
+        return !r || (!special && (!r.active || r.productStatus !== "active")) || r.deletedAt !== null;
       });
       if (gone.length) {
         throw new ApiError(409, "out_of_stock", "Some items are no longer available.", { variantIds: gone });
       }
+      // What each costs now: the normal price, or a deal or a wholesale step (services/prices.ts).
+      const priced = special
+        ? null
+        : await priceLines(
+            shopId,
+            ids.map((id) => ({ variantId: id, qty: wanted.get(id)!.qty })),
+            tx,
+          );
+      for (const line of priced?.values() ?? []) {
+        // Items with wholesale prices can be bought in larger amounts than the shop's usual limit.
+        const most = Math.max(shop.maxQtyPerItem, line.maxQty ?? 0);
+        if (line.qty > most)
+          throw new ApiError(422, "validation_failed", `At most ${most} of one item.`, {
+            variantId: line.variantId,
+          });
+        if (line.atLeast !== null && line.pieces < line.atLeast)
+          throw new ApiError(422, "validation_failed", `The shop sells this from ${line.atLeast} pieces.`, {
+            variantId: line.variantId,
+            atLeast: line.atLeast,
+          });
+      }
+      const unit = (id: number) => priced?.get(id)?.unitSantim ?? special!.unitPriceSantim;
       const changed = ids
-        .filter((id) => byId.get(id)!.priceSantim !== wanted.get(id)!.priceSantim)
-        .map((id) => ({ variantId: id, priceSantim: byId.get(id)!.priceSantim }));
+        .filter((id) => !special && unit(id) !== wanted.get(id)!.priceSantim)
+        .map((id) => ({ variantId: id, priceSantim: unit(id) }));
       if (changed.length) {
         throw new ApiError(409, "price_changed", "Some prices changed. Please check your cart.", { changed });
       }
 
-      const subtotal = ids.reduce((sum, id) => sum + byId.get(id)!.priceSantim * wanted.get(id)!.qty, 0);
+      const subtotal = ids.reduce((sum, id) => sum + unit(id) * wanted.get(id)!.qty, 0);
+      // A code works on items at their normal price only, never on top of a deal or a step.
+      const forCode = ids.reduce(
+        (sum, id) => (priced?.get(id)?.kind === null ? sum + unit(id) * wanted.get(id)!.qty : sum),
+        0,
+      );
+      if (input.discountCode && !special && forCode === 0)
+        throw new ApiError(
+          422,
+          "validation_failed",
+          "Discount codes don't work on items with a special price.",
+          {
+            discountCode: "Special",
+          },
+        );
       // Before any stock is held, so the code's row is always waited for first.
-      const discount = input.discountCode
-        ? await useDiscount(tx, shopId, buyer.id, input.discountCode, subtotal, true)
-        : null;
+      const discount =
+        input.discountCode && !special
+          ? await useDiscount(tx, shopId, buyer.id, input.discountCode, forCode, true)
+          : null;
       if (discount && discount.discountSantim !== input.discountSantim)
         throw new ApiError(409, "price_changed", "The discount changed. Please check your cart.", {
           discountSantim: discount.discountSantim,
@@ -305,7 +372,9 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
       // hold at most `maxHeldPerVariant` of one variant, unless nothing else is held yet.
       const branchId = await defaultBranchId(shopId, tx);
       const short: Array<{ variantId: number; left: number; busy: boolean }> = [];
-      for (const id of ids) {
+      if (special && !(await handOver(tx, shopId, special.variantId, special.qty)))
+        throw new ApiError(409, "out_of_stock", "Some items are no longer available.", { variantIds: ids });
+      for (const id of special ? [] : ids) {
         const qty = wanted.get(id)!.qty;
         const updated = await tx
           .update(variantStock)
@@ -321,7 +390,9 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
               sql`${variantStock.onHand} - ${variantStock.held} >= ${qty}`,
               // Unconfirmed orders may hold the shop's limit or half of what's on the shelf,
               // whichever is more: a few waiting orders must not close a well-stocked item.
-              sql`(${variantStock.held} = 0 or ${variantStock.held} + ${qty} <=
+              // Pieces put aside for an auction or a group aren't orders, so they don't count.
+              sql`(${variantStock.held} - ${variantStock.setAside} <= 0
+                or ${variantStock.held} - ${variantStock.setAside} + ${qty} <=
                 greatest(${shop.maxHeldPerVariant}, ceil(${variantStock.onHand} / 2.0)))`,
             ),
           )
@@ -370,8 +441,15 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
           variantId: id,
           productName: r.productName,
           options: r.options,
-          unitPriceSantim: r.priceSantim,
+          unitPriceSantim: unit(id),
           qty,
+          normalPriceSantim: special
+            ? special.normalPriceSantim
+            : priced!.get(id)!.kind
+              ? r.priceSantim
+              : null,
+          priceKind: special?.source ?? priced!.get(id)!.kind,
+          dealItemId: priced?.get(id)?.dealItemId ?? null,
         };
       });
       const fee = zone ? deliveryFee(zone.feeSantim, subtotal, ways.freeDeliveryAboveSantim) : 0;
@@ -407,8 +485,9 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
           deliveryFeeSantim: fee,
           totalSantim: subtotal - (discount?.discountSantim ?? 0) + fee,
           stockState: "held",
-          holdExpiresAt: minutes(RULES.holdMinutes),
+          holdExpiresAt: minutes(special ? RULES.autoCancelAfterHours * 60 : RULES.holdMinutes),
           clientKey: input.clientKey ?? null,
+          source: special?.source ?? "cart",
           channelPostId: await postBehindOrder(tx, shopId, buyer.id),
         })
         .returning();
@@ -449,12 +528,14 @@ export async function placeOrder(shop: Shop, shopId: ShopId, buyer: User, input:
         }
       }
       const payload = { shopId, orderId: order!.id };
-      await scheduleJob(tx, {
-        kind: "order.release_hold",
-        runAt: order!.holdExpiresAt!,
-        payload,
-        dedupeKey: `o${order!.id}:release_hold`,
-      });
+      // What was won or joined stays held until the order ends one way or the other.
+      if (!special)
+        await scheduleJob(tx, {
+          kind: "order.release_hold",
+          runAt: order!.holdExpiresAt!,
+          payload,
+          dedupeKey: `o${order!.id}:release_hold`,
+        });
       for (const m of RULES.remindAfterMinutes) {
         await scheduleJob(tx, {
           kind: "order.remind",
@@ -683,6 +764,26 @@ export async function changeStatus(
     // refusal as a dispute, and the buyer's review stays open, so a shop that lies can be answered.
     if (to === "cancelled" && cancel && REFUSALS.includes(cancel.reason)) {
       await blockAfterRefusals(tx, shopId, order);
+    }
+    // Won an auction or joined a group, and then didn't buy. What the buyer did themselves counts;
+    // a refusal is the shop's word, so the team looks at it first (services/bans.ts).
+    if (to === "cancelled" && order.source !== "cart") {
+      const why =
+        actor.kind === "buyer"
+          ? "cancelled"
+          : cancel?.reason === "buyer_refused"
+            ? "refused"
+            : cancel?.reason === "no_answer"
+              ? "no_answer"
+              : null;
+      if (why)
+        await addStrike(tx, {
+          userId: order.buyerId,
+          shopId,
+          about: `order:${order.id}`,
+          why,
+          counts: why === "cancelled",
+        });
     }
     return updated!;
   });

@@ -1,3 +1,4 @@
+import { marketSweep } from "./market";
 import { maybeBackup } from "./backup";
 import { alert, errorWords } from "../lib/alerts";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -515,6 +516,8 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
   let backingUp: Promise<void> | null = null;
   let lastFind = 0;
   let finding: Promise<void> | null = null;
+  let lastMarket = 0;
+  let marketing: Promise<void> | null = null;
   const tick = async () => {
     try {
       await runJobs();
@@ -545,6 +548,13 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
           .finally(() => {
             overdue = null;
           });
+      }
+      // Groups and auctions that ended, deals that start, and the rest of the marketplace round.
+      if (!stopped && !marketing && Date.now() - lastMarket > 10_000) {
+        lastMarket = Date.now();
+        marketing = marketSweep(() => stopped).finally(() => {
+          marketing = null;
+        });
       }
       // Owners' own pauses ("closed until …") that have reached their date open again.
       if (!stopped && !resuming && Date.now() - lastResume > 60_000) {
@@ -713,5 +723,6 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
     await posting;
     await verifying;
     await finding;
+    await marketing;
   };
 }

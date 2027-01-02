@@ -10,6 +10,9 @@ import { parseStartParam, shortHomeLink, shortProductLink, shortShopLink } from 
 import { InitDataError, verifyInitData } from "../lib/telegram/init-data";
 import { verifySignedContact } from "../lib/telegram/contact";
 import { requireSession, type AuthEnv } from "../middleware/auth";
+import { decideCount } from "../services/bans";
+import { body, positiveInt } from "./helpers";
+import { market } from "./market";
 import { getSearchListing, setSearchListing } from "../services/seo";
 import {
   changeChannel,
@@ -178,7 +181,7 @@ import {
   setStaffRole,
   type RecordFilter,
 } from "../services/admin-staff";
-import { PLATFORM_ROLES } from "../db/schema";
+import { PAID_TOOLS, PLATFORM_ROLES } from "../db/schema";
 import { trustedShopId, type ShopId } from "../db/scope";
 import {
   ALL_STAFF,
@@ -320,25 +323,6 @@ import {
   submitPlanPayment,
 } from "../services/billing";
 
-/** Reads and validates a JSON body; a bad body → 422 with the field messages. */
-async function body<T extends z.ZodType>(
-  c: { req: { json: () => Promise<unknown> } },
-  schema: T,
-): Promise<z.infer<T>> {
-  const raw = await c.req.json().catch(() => {
-    throw new ApiError(400, "bad_request", "Send a JSON body.");
-  });
-  const parsed = schema.safeParse(raw);
-  if (!parsed.success) {
-    const fields = Object.fromEntries(
-      parsed.error.issues.map((i) => [i.path.join(".") || "body", i.message]),
-    );
-    throw new ApiError(422, "validation_failed", "Please check the form.", fields);
-  }
-  return parsed.data;
-}
-
-const positiveInt = z.coerce.number().int().positive().max(2_000_000_000);
 /** A shop kind's key (shop_kinds.key); whether it exists is checked where it matters. */
 const kindKey = z.string().regex(/^[a-z][a-z0-9_]{0,23}$/);
 /** A kind field's key: camelCase, as made from its name ("sizeGuide", "engineSize"). */
@@ -791,7 +775,7 @@ const placeOrderBody = z.object({
     .array(
       z.object({
         variantId: positiveInt,
-        qty: z.number().int().min(1).max(100),
+        qty: z.number().int().min(1).max(1000),
         priceSantim: z.number().int().positive(),
       }),
     )
@@ -2110,13 +2094,14 @@ const noteBody = z.object({ note: z.string().trim().min(5, "Write at least a few
 
 v1.get("/admin/dashboard", async (c) => {
   await requirePlatform(c.get("user").id, ALL_STAFF);
-  const [d, openReports, badgeRequests, stuck] = await Promise.all([
+  const [d, openReports, badgeRequests, stuck, toDecide] = await Promise.all([
     dashboard(),
     openReportCount(),
     pendingVerifyCount(),
     stuckCount(),
+    decideCount(),
   ]);
-  return c.json({ ...d, openReports, badgeRequests, stuck });
+  return c.json({ ...d, openReports, badgeRequests, stuck, toDecide });
 });
 
 const shopFilter = z.enum(["all", "setup", "open", "paused", "closed"]);
@@ -2526,6 +2511,7 @@ v1.put("/admin/billing", async (c) => {
       graceDays: z.number().int().min(0).max(30).optional(),
       freeFollowerReach: z.number().int().min(1).max(10_000_000).nullable().optional(),
       channelsFree: z.boolean().optional(),
+      freeTools: z.array(z.enum(PAID_TOOLS)).max(PAID_TOOLS.length).optional(),
       payTo: z
         .object({
           telebirrNumber: opt(20),
@@ -2551,6 +2537,7 @@ const planBody = z.object({
   hideOtherShops: z.boolean(),
   ownerTools: z.boolean().optional(),
   channelPosts: z.boolean().optional(),
+  tools: z.array(z.enum(PAID_TOOLS)).max(PAID_TOOLS.length).optional(),
   active: z.boolean(),
   sort: z.number().int().min(0).max(1000),
 });
@@ -3231,3 +3218,6 @@ v1.post("/admin/products/:id/allow", async (c) => {
   await allowProduct(rowParam(c, "id", "Item"), user.id);
   return c.json({ ok: true });
 });
+
+// The marketplace round: everything in services/bans.ts and after has its own route file.
+v1.route("/", market);

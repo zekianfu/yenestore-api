@@ -40,6 +40,15 @@ export const SWITCHES = [
   "ads",
   "foryou",
   "channels",
+  "questions",
+  "saved",
+  "posts_to_items",
+  "group_buy",
+  "deals",
+  "share_earn",
+  "wholesale",
+  "sell_one",
+  "auctions",
 ] as const;
 export type SwitchKey = (typeof SWITCHES)[number];
 
@@ -84,6 +93,15 @@ const OFF_MESSAGE: Record<SwitchKey, string> = {
   verified: "The verified badge is paused for now.",
   ads: "Ads are paused for now. Ads already running get back the days they miss.",
   channels: "Posting in channels and groups is paused for now. They stay connected.",
+  questions: "Questions to shops are paused for now. Please try again later.",
+  saved: "Saving items is paused for now. The ones you saved are kept.",
+  posts_to_items: "Turning posts into items is paused for now. Please try again later.",
+  group_buy: "Buying together is paused for now. Groups already open get back the time they miss.",
+  deals: "Deals day is paused for now. Items are at their normal price.",
+  share_earn: "Share and earn is paused for now. What you earned stays yours.",
+  wholesale: "Wholesale prices are paused for now.",
+  sell_one: "Selling one thing is paused for now. Please try again later.",
+  auctions: "Auctions are paused for now. Running auctions get back the time they miss.",
   foryou: "For you is paused for now. Popular items are shown instead.",
 };
 

@@ -20,6 +20,7 @@ export type ErrorCode =
   | "too_many_cancels"
   | "plan_limit"
   | "blocked"
+  | "banned"
   | "phone_required"
   | "invalid_transition"
   | "storage_off"

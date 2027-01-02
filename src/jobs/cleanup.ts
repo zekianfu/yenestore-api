@@ -1,3 +1,4 @@
+import { cleanMarket } from "./market";
 import { sql } from "drizzle-orm";
 import { db } from "../db";
 import { log } from "../lib/logger";
@@ -251,6 +252,7 @@ export async function cleanup(stop: () => boolean = () => false): Promise<void> 
     const lease = await takeTurn();
     if (!lease) return;
     const rows = await removeOldRows();
+    await cleanMarket();
     const files = await removeUnusedFiles(lease, Date.now(), stop);
     if (rows.outbox || rows.jobs || files.photos || files.papers) log.info("cleanup", { ...rows, ...files });
   } catch (err) {

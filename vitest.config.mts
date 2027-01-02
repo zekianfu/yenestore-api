@@ -1,5 +1,8 @@
 import { defineConfig } from "vitest/config";
 
+// Another copy of the code can use a test database of its own: TEST_DB_PORT=5441 npm test
+const port = process.env.TEST_DB_PORT ?? "5440";
+
 export default defineConfig({
   test: {
     include: ["src/**/*.test.ts"],
@@ -11,7 +14,7 @@ export default defineConfig({
     env: {
       NODE_ENV: "test",
       LOG_LEVEL: "warn",
-      DATABASE_URL: "postgres://yene:yene-local-only@127.0.0.1:5440/yenestore_test",
+      DATABASE_URL: `postgres://yene:yene-local-only@127.0.0.1:${port}/yenestore_test`,
       PUBLIC_API_URL: "http://localhost:4100",
       MINIAPP_URL: "http://localhost:5180",
       TELEGRAM_BOT_TOKEN: "0:test-token",

@@ -571,6 +571,7 @@ describe("when paid time runs out", () => {
         graceDays: 3,
         freeFollowerReach: null,
         channelsFree: false,
+        freeTools: [],
         payTo: { ...PAY_TO, bankName: null, bankAccount: null, bankAccountName: null },
       },
       new Date("2027-01-10T00:00:00Z"),
