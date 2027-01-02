@@ -22,7 +22,7 @@ import {
   uniqueIndex,
   varchar,
 } from "drizzle-orm/pg-core";
-import { products, shops, users, variants } from "./index";
+import { orders, products, shops, users, variants } from "./index";
 
 const ts = () => timestamp({ withTimezone: true });
 const createdAt = () => ts().notNull().defaultNow();
@@ -100,6 +100,8 @@ export const dealDays = pgTable(
     tell: boolean().notNull().default(false),
     toldAt: ts(),
     cancelledAt: ts(),
+    /** Why the team called it off, as the shops were told. */
+    cancelNote: varchar({ length: 300 }),
     createdBy: person()
       .notNull()
       .references(() => users.id),
@@ -134,9 +136,10 @@ export const dealItems = pgTable(
       .references(() => users.id),
     decidedBy: person().references(() => users.id),
     decidedAt: ts(),
-    /** A top place: asked for, then paid and confirmed. */
+    /** A top place, paid and confirmed. One still being checked is a payment that waits. */
     top: boolean().notNull().default(false),
-    topUntil: ts(),
+    /** Prices of the item are known only since then, when that is less than 30 days. */
+    knownSince: ts(),
     createdAt: createdAt(),
   },
   (t) => [
@@ -190,6 +193,170 @@ export const dealReminders = pgTable(
     createdAt: createdAt(),
   },
   (t) => [primaryKey({ columns: [t.dealId, t.userId] }), index("deal_reminders_user_idx").on(t.userId)],
+);
+
+// ── Share and earn ───────────────────────────────────────────
+
+/** What a shop gives people who share its items (services/earn.ts). No row: off. */
+export const earnSettings = pgTable(
+  "earn_settings",
+  {
+    shopId: integer()
+      .primaryKey()
+      .references(() => shops.id),
+    active: boolean().notNull().default(false),
+    percent: smallint().notNull().default(5),
+    /** All items, or only those in earn_items. */
+    everything: boolean().notNull().default(true),
+    /** Sharing stopped because someone wasn't paid in time; empty again once they are. */
+    stoppedAt: ts(),
+    updatedAt: createdAt(),
+  },
+  (t) => [check("earn_settings_percent", sql`${t.percent} between 1 and 50`)],
+);
+
+export const earnItems = pgTable(
+  "earn_items",
+  { shopId: integer().notNull(), productId: integer().notNull() },
+  (t) => [
+    primaryKey({ columns: [t.shopId, t.productId] }),
+    foreignKey({
+      name: "earn_items_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+  ],
+);
+
+/** Where a person who shares is paid: their own Telebirr number, typed by them. */
+export const earnPeople = pgTable("earn_people", {
+  userId: person()
+    .primaryKey()
+    .references(() => users.id),
+  telebirr: varchar({ length: 16 }).notNull(),
+  updatedAt: createdAt(),
+});
+
+/** A person's own link to an item: the code says who shared it, without saying their name. */
+export const earnLinks = pgTable(
+  "earn_links",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    code: varchar({ length: 12 }).notNull(),
+    userId: person()
+      .notNull()
+      .references(() => users.id),
+    shopId: integer().notNull(),
+    productId: integer().notNull(),
+    /** People who opened it (each counted once in a while, not every tap). */
+    opened: integer().notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("earn_links_code_key").on(t.code),
+    uniqueIndex("earn_links_person_item").on(t.userId, t.productId),
+    foreignKey({
+      name: "earn_links_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    index("earn_links_shop_idx").on(t.shopId),
+  ],
+);
+
+/** The last shared link a buyer tapped for an item. It counts for 7 days. */
+export const earnVisits = pgTable(
+  "earn_visits",
+  {
+    userId: person()
+      .notNull()
+      .references(() => users.id),
+    productId: integer()
+      .notNull()
+      .references(() => products.id),
+    linkId: integer()
+      .notNull()
+      .references(() => earnLinks.id, { onDelete: "cascade" }),
+    at: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.productId] }),
+    index("earn_visits_link_idx").on(t.linkId),
+    index("earn_visits_at_idx").on(t.at),
+  ],
+);
+
+/** A shop saying it paid a person, for everything it owed them then. */
+export const earnPayouts = pgTable(
+  "earn_payouts",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer()
+      .notNull()
+      .references(() => shops.id),
+    userId: person()
+      .notNull()
+      .references(() => users.id),
+    amountSantim: santim().notNull(),
+    /** Private bucket, b/<shop>/…. Optional. */
+    receiptKey: varchar({ length: 120 }),
+    saidBy: person()
+      .notNull()
+      .references(() => users.id),
+    saidAt: createdAt(),
+    /** "I got it", or "I didn't get it": then it is owed again. */
+    gotAt: ts(),
+    deniedAt: ts(),
+  },
+  (t) => [
+    index("earn_payouts_user_idx").on(t.userId, t.id),
+    index("earn_payouts_shop_idx").on(t.shopId, t.id),
+    check("earn_payouts_amount", sql`${t.amountSantim} > 0`),
+    check("earn_payouts_answer", sql`${t.gotAt} is null or ${t.deniedAt} is null`),
+  ],
+);
+
+/**
+ * What a person earned from one item of one order, fixed when the order was placed. Whether it is
+ * owed follows from the order itself: delivered 7 days ago or more, and not cancelled.
+ */
+export const earnings = pgTable(
+  "earnings",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: person()
+      .notNull()
+      .references(() => users.id),
+    shopId: integer().notNull(),
+    orderId: integer().notNull(),
+    productId: integer().notNull(),
+    percent: smallint().notNull(),
+    /** What the buyer pays for this item, after discounts. */
+    paidSantim: santim().notNull(),
+    amountSantim: santim().notNull(),
+    payoutId: integer().references(() => earnPayouts.id),
+    /** Nothing is owed for it: the team said so (cheat), or the person deleted their account (left). */
+    voidedAt: ts(),
+    voidWhy: varchar({ length: 8 }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("earnings_once").on(t.orderId, t.productId),
+    foreignKey({
+      name: "earnings_order_fk",
+      columns: [t.shopId, t.orderId],
+      foreignColumns: [orders.shopId, orders.id],
+    }),
+    foreignKey({
+      name: "earnings_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    index("earnings_user_idx").on(t.userId, t.shopId),
+    index("earnings_shop_idx").on(t.shopId, t.userId),
+    index("earnings_payout_idx").on(t.payoutId),
+    check("earnings_amount", sql`${t.amountSantim} > 0 and ${t.amountSantim} <= ${t.paidSantim}`),
+  ],
 );
 
 // ── Bans and anti-cheat ──────────────────────────────────────

@@ -22,4 +22,20 @@ export const MARKET_AM: Record<string, string> = {
   "This page wasn't found.": "ይህ ገጽ አልተገኘም።",
   // Prices
   "Discount codes don't work on items with a special price.": "የቅናሽ ኮዶች ልዩ ዋጋ ባላቸው ዕቃዎች ላይ አይሠሩም።",
+  // Wholesale prices
+  "Wholesale prices come with a bigger plan.": "የጅምላ ዋጋ ከትልቅ ጥቅል ጋር ይመጣል።",
+  "This shop takes requests, not orders.": "ይህ ሱቅ ጥያቄ እንጂ ትዕዛዝ አይቀበልም።",
+  "At most 4 steps.": "ቢበዛ 4 ደረጃዎች።",
+  "The price of this item changed. Check the steps and save again.":
+    "የዚህ ዕቃ ዋጋ ተቀይሯል። ደረጃዎቹን አይተው እንደገና ያስቀምጡ።",
+  "A step can start at 1,000 pieces at most.": "አንድ ደረጃ ቢበዛ ከ1,000 ፍሬ ሊጀምር ይችላል።",
+  "A bigger number must always have a lower price.": "ብዛቱ ሲጨምር ዋጋው ሁልጊዜ መቀነስ አለበት።",
+  "The price must stay above 0 for every version.": "ዋጋው ለሁሉም ዓይነት ከ0 በላይ መሆን አለበት።",
+  "The first step starts at 2 pieces or more.": "የመጀመሪያው ደረጃ ከ2 ፍሬ ወይም ከዚያ በላይ ይጀምራል።",
+  "Each step needs a bigger number than the one before.": "እያንዳንዱ ደረጃ ከቀድሞው የሚበልጥ ብዛት ይፈልጋል።",
 };
+
+/** Sentences with a number in them (joined to AM_PATTERNS in i18n-errors.ts). */
+export const MARKET_PATTERNS: Array<[RegExp, string]> = [
+  [/^The shop sells this from (\d+) pieces\.$/, "ሱቁ ይህን የሚሸጠው ከ$1 ፍሬ ጀምሮ ነው።"],
+];

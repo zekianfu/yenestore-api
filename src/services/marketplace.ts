@@ -26,6 +26,7 @@ import { adInterest, forYou, personalisedFor, profileFor, recordSearch } from ".
 import { planLimits } from "./billing";
 import { rowItemsOf } from "./orders";
 import { saleCols } from "./catalogue";
+import { pricedNow } from "./prices";
 import { sinceForgotten } from "./account";
 import { ratingOf } from "./reviews";
 import { mediaUrl } from "./storage";
@@ -145,6 +146,7 @@ export async function productCards(
 ) {
   const rows = await db
     .select({
+      id: products.id,
       publicId: products.publicId,
       name: products.name,
       priceUnit: products.priceUnit,
@@ -185,13 +187,15 @@ export async function productCards(
     .orderBy(...order)
     .limit(limit);
   const seals = await isOn("verified");
-  return rows.map(({ available: left, photo, firstOption, condition, shop, ...rest }) => ({
-    ...rest,
-    photo: mediaUrl(photo),
-    inStock: left > 0,
-    meta: [firstOption, condition].filter(Boolean).join(" · ") || null,
-    shop: shopCard(shop, seals),
-  }));
+  return (await pricedNow(rows)).map(
+    ({ id: _id, available: left, photo, firstOption, condition, shop, ...rest }) => ({
+      ...rest,
+      photo: mediaUrl(photo),
+      inStock: left > 0,
+      meta: [firstOption, condition].filter(Boolean).join(" · ") || null,
+      shop: shopCard(shop, seals),
+    }),
+  );
 }
 
 /**

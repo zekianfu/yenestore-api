@@ -4,7 +4,7 @@
  *
  * The Amharic is a first draft and needs a native speaker's read before buyers see it.
  */
-import { MARKET_AM } from "./i18n-errors-market";
+import { MARKET_AM, MARKET_PATTERNS } from "./i18n-errors-market";
 
 type Lang = "am" | "en";
 
@@ -532,6 +532,7 @@ const AM: Record<string, string> = {
 
 /** Messages with a number or a name in them. `$1`… are the parts kept as they are. */
 const AM_PATTERNS: Array<[RegExp, string]> = [
+  ...MARKET_PATTERNS,
   [/^At most (\d+) days\.$/, "ቢበዛ $1 ቀናት።"],
   [
     /^This discount code is for orders of ([\d,]+) ETB or more\.$/,

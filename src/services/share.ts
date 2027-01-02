@@ -18,6 +18,7 @@ import { formatEtb } from "../lib/money";
 import { rateLimit } from "../lib/rate-limit";
 import { YENE_CARD_JPEG } from "../lib/share-card";
 import { homeLink, productLink, shopLink } from "../lib/start-param";
+import { pricedNow } from "./prices";
 import { readPublicImage } from "./storage";
 
 export type ShareTarget =
@@ -56,7 +57,10 @@ async function liveProduct(shopId: number, publicId: string) {
     .where(and(eq(variants.shopId, shopId), eq(variants.productId, p.id), eq(variants.active, true)));
   // Like the item page: an item with no version on sale isn't shown, so it gets no card.
   if (range?.low == null) return null;
-  return { ...p, low: range.low, high: range.high };
+  const [now] = await pricedNow([
+    { id: p.id, priceFrom: range.low, priceTo: range.high ?? range.low, wasFrom: null, salePct: null },
+  ]);
+  return { ...p, low: now!.priceFrom, high: now!.priceTo };
 }
 
 async function firstPhoto(shopId: number, productId: number) {

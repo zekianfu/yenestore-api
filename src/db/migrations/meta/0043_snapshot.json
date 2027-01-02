@@ -1,5 +1,5 @@
 {
-  "id": "e5af2fa2-cc1f-4b79-9355-0f00ac6e72b7",
+  "id": "0b688432-308d-4786-aaed-5b51872c7012",
   "prevId": "0a65df75-b4e1-4e4e-bf7d-1fb0bb0dc7ab",
   "version": "7",
   "dialect": "postgresql",
@@ -4809,6 +4809,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "deal_item_id": {
+          "name": "deal_item_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "months": {
           "name": "months",
           "type": "smallint",
@@ -4987,6 +4993,21 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "payments_deal_item_idx": {
+          "name": "payments_deal_item_idx",
+          "columns": [
+            {
+              "expression": "deal_item_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -5042,6 +5063,19 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
+        "payments_deal_item_id_deal_items_id_fk": {
+          "name": "payments_deal_item_id_deal_items_id_fk",
+          "tableFrom": "payments",
+          "tableTo": "deal_items",
+          "columnsFrom": [
+            "deal_item_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "payments_submitted_by_users_id_fk": {
           "name": "payments_submitted_by_users_id_fk",
           "tableFrom": "payments",
@@ -5075,7 +5109,7 @@
       "checkConstraints": {
         "payments_kind_target": {
           "name": "payments_kind_target",
-          "value": "(\"payments\".\"kind\" = 'opening' and \"payments\".\"application_id\" is not null) or (\"payments\".\"kind\" = 'plan' and \"payments\".\"shop_id\" is not null and \"payments\".\"plan_id\" is not null and \"payments\".\"months\" > 0) or (\"payments\".\"kind\"::text = 'ad' and \"payments\".\"shop_id\" is not null and \"payments\".\"ad_id\" is not null)"
+          "value": "(\"payments\".\"kind\" = 'opening' and \"payments\".\"application_id\" is not null) or (\"payments\".\"kind\" = 'plan' and \"payments\".\"shop_id\" is not null and \"payments\".\"plan_id\" is not null and \"payments\".\"months\" > 0) or (\"payments\".\"kind\"::text = 'ad' and \"payments\".\"shop_id\" is not null and \"payments\".\"ad_id\" is not null) or (\"payments\".\"kind\"::text = 'deal' and \"payments\".\"shop_id\" is not null and \"payments\".\"deal_item_id\" is not null)"
         }
       },
       "isRLSEnabled": false
@@ -10204,6 +10238,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "cancel_note": {
+          "name": "cancel_note",
+          "type": "varchar(300)",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_by": {
           "name": "created_by",
           "type": "bigint",
@@ -10342,8 +10382,8 @@
           "notNull": true,
           "default": false
         },
-        "top_until": {
-          "name": "top_until",
+        "known_since": {
+          "name": "known_since",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -10670,6 +10710,848 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.earn_items": {
+      "name": "earn_items",
+      "schema": "",
+      "columns": {
+        "shop_id": {
+          "name": "shop_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "product_id": {
+          "name": "product_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "earn_items_product_fk": {
+          "name": "earn_items_product_fk",
+          "tableFrom": "earn_items",
+          "tableTo": "products",
+          "columnsFrom": [
+            "shop_id",
+            "product_id"
+          ],
+          "columnsTo": [
+            "shop_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "earn_items_shop_id_product_id_pk": {
+          "name": "earn_items_shop_id_product_id_pk",
+          "columns": [
+            "shop_id",
+            "product_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.earn_links": {
+      "name": "earn_links",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "earn_links_id_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "2147483647",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "code": {
+          "name": "code",
+          "type": "varchar(12)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "shop_id": {
+          "name": "shop_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "product_id": {
+          "name": "product_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "opened": {
+          "name": "opened",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "earn_links_code_key": {
+          "name": "earn_links_code_key",
+          "columns": [
+            {
+              "expression": "code",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "earn_links_person_item": {
+          "name": "earn_links_person_item",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "product_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "earn_links_shop_idx": {
+          "name": "earn_links_shop_idx",
+          "columns": [
+            {
+              "expression": "shop_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "earn_links_user_id_users_id_fk": {
+          "name": "earn_links_user_id_users_id_fk",
+          "tableFrom": "earn_links",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "earn_links_product_fk": {
+          "name": "earn_links_product_fk",
+          "tableFrom": "earn_links",
+          "tableTo": "products",
+          "columnsFrom": [
+            "shop_id",
+            "product_id"
+          ],
+          "columnsTo": [
+            "shop_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.earn_payouts": {
+      "name": "earn_payouts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "earn_payouts_id_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "2147483647",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "shop_id": {
+          "name": "shop_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount_santim": {
+          "name": "amount_santim",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "receipt_key": {
+          "name": "receipt_key",
+          "type": "varchar(120)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "said_by": {
+          "name": "said_by",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "said_at": {
+          "name": "said_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "got_at": {
+          "name": "got_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "denied_at": {
+          "name": "denied_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "earn_payouts_user_idx": {
+          "name": "earn_payouts_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "earn_payouts_shop_idx": {
+          "name": "earn_payouts_shop_idx",
+          "columns": [
+            {
+              "expression": "shop_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "earn_payouts_shop_id_shops_id_fk": {
+          "name": "earn_payouts_shop_id_shops_id_fk",
+          "tableFrom": "earn_payouts",
+          "tableTo": "shops",
+          "columnsFrom": [
+            "shop_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "earn_payouts_user_id_users_id_fk": {
+          "name": "earn_payouts_user_id_users_id_fk",
+          "tableFrom": "earn_payouts",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "earn_payouts_said_by_users_id_fk": {
+          "name": "earn_payouts_said_by_users_id_fk",
+          "tableFrom": "earn_payouts",
+          "tableTo": "users",
+          "columnsFrom": [
+            "said_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "earn_payouts_amount": {
+          "name": "earn_payouts_amount",
+          "value": "\"earn_payouts\".\"amount_santim\" > 0"
+        },
+        "earn_payouts_answer": {
+          "name": "earn_payouts_answer",
+          "value": "\"earn_payouts\".\"got_at\" is null or \"earn_payouts\".\"denied_at\" is null"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.earn_people": {
+      "name": "earn_people",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "telebirr": {
+          "name": "telebirr",
+          "type": "varchar(16)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "earn_people_user_id_users_id_fk": {
+          "name": "earn_people_user_id_users_id_fk",
+          "tableFrom": "earn_people",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.earn_settings": {
+      "name": "earn_settings",
+      "schema": "",
+      "columns": {
+        "shop_id": {
+          "name": "shop_id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "active": {
+          "name": "active",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "percent": {
+          "name": "percent",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 5
+        },
+        "everything": {
+          "name": "everything",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "stopped_at": {
+          "name": "stopped_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "earn_settings_shop_id_shops_id_fk": {
+          "name": "earn_settings_shop_id_shops_id_fk",
+          "tableFrom": "earn_settings",
+          "tableTo": "shops",
+          "columnsFrom": [
+            "shop_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "earn_settings_percent": {
+          "name": "earn_settings_percent",
+          "value": "\"earn_settings\".\"percent\" between 1 and 50"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.earn_visits": {
+      "name": "earn_visits",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "product_id": {
+          "name": "product_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "link_id": {
+          "name": "link_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "at": {
+          "name": "at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "earn_visits_link_idx": {
+          "name": "earn_visits_link_idx",
+          "columns": [
+            {
+              "expression": "link_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "earn_visits_at_idx": {
+          "name": "earn_visits_at_idx",
+          "columns": [
+            {
+              "expression": "at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "earn_visits_user_id_users_id_fk": {
+          "name": "earn_visits_user_id_users_id_fk",
+          "tableFrom": "earn_visits",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "earn_visits_product_id_products_id_fk": {
+          "name": "earn_visits_product_id_products_id_fk",
+          "tableFrom": "earn_visits",
+          "tableTo": "products",
+          "columnsFrom": [
+            "product_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "earn_visits_link_id_earn_links_id_fk": {
+          "name": "earn_visits_link_id_earn_links_id_fk",
+          "tableFrom": "earn_visits",
+          "tableTo": "earn_links",
+          "columnsFrom": [
+            "link_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "earn_visits_user_id_product_id_pk": {
+          "name": "earn_visits_user_id_product_id_pk",
+          "columns": [
+            "user_id",
+            "product_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.earnings": {
+      "name": "earnings",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "earnings_id_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "2147483647",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "shop_id": {
+          "name": "shop_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "order_id": {
+          "name": "order_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "product_id": {
+          "name": "product_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "percent": {
+          "name": "percent",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "paid_santim": {
+          "name": "paid_santim",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount_santim": {
+          "name": "amount_santim",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payout_id": {
+          "name": "payout_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "voided_at": {
+          "name": "voided_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "void_why": {
+          "name": "void_why",
+          "type": "varchar(8)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "earnings_once": {
+          "name": "earnings_once",
+          "columns": [
+            {
+              "expression": "order_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "product_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "earnings_user_idx": {
+          "name": "earnings_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "shop_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "earnings_shop_idx": {
+          "name": "earnings_shop_idx",
+          "columns": [
+            {
+              "expression": "shop_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "earnings_payout_idx": {
+          "name": "earnings_payout_idx",
+          "columns": [
+            {
+              "expression": "payout_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "earnings_user_id_users_id_fk": {
+          "name": "earnings_user_id_users_id_fk",
+          "tableFrom": "earnings",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "earnings_payout_id_earn_payouts_id_fk": {
+          "name": "earnings_payout_id_earn_payouts_id_fk",
+          "tableFrom": "earnings",
+          "tableTo": "earn_payouts",
+          "columnsFrom": [
+            "payout_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "earnings_order_fk": {
+          "name": "earnings_order_fk",
+          "tableFrom": "earnings",
+          "tableTo": "orders",
+          "columnsFrom": [
+            "shop_id",
+            "order_id"
+          ],
+          "columnsTo": [
+            "shop_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "earnings_product_fk": {
+          "name": "earnings_product_fk",
+          "tableFrom": "earnings",
+          "tableTo": "products",
+          "columnsFrom": [
+            "shop_id",
+            "product_id"
+          ],
+          "columnsTo": [
+            "shop_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "earnings_amount": {
+          "name": "earnings_amount",
+          "value": "\"earnings\".\"amount_santim\" > 0 and \"earnings\".\"amount_santim\" <= \"earnings\".\"paid_santim\""
+        }
+      },
       "isRLSEnabled": false
     },
     "public.price_history": {
@@ -11205,7 +12087,8 @@
       "values": [
         "opening",
         "plan",
-        "ad"
+        "ad",
+        "deal"
       ]
     },
     "public.payment_method": {

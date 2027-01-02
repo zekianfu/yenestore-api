@@ -1,4 +1,5 @@
 import type { PageDoc } from "../../services/shop-page";
+import { dealItems } from "./market";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
@@ -63,7 +64,7 @@ export const actorKind = pgEnum("actor_kind", ["buyer", "staff", "system", "plat
 export const outboxStatus = pgEnum("outbox_status", ["pending", "sent", "dead"]);
 export const jobStatus = pgEnum("job_status", ["pending", "running", "done", "failed"]);
 /** Paywall: the opening fee (with the application) or a plan's months (from the shop). */
-export const paymentKind = pgEnum("payment_kind", ["opening", "plan", "ad"]);
+export const paymentKind = pgEnum("payment_kind", ["opening", "plan", "ad", "deal"]);
 export const paymentMethod = pgEnum("payment_method", ["telebirr", "bank"]);
 export const paymentStatus = pgEnum("payment_status", [
   "waiting",
@@ -1037,6 +1038,8 @@ export const payments = pgTable(
     planId: integer().references(() => plans.id),
     /** For an ad payment: the ad it pays for. */
     adId: integer().references((): AnyPgColumn => ads.id),
+    /** For a top place on Deals day: the item it is for (services/deals.ts). */
+    dealItemId: integer().references((): AnyPgColumn => dealItems.id),
     months: smallint(),
     amountSantim: bigint({ mode: "number" }).notNull(),
     method: paymentMethod().notNull(),
@@ -1068,10 +1071,11 @@ export const payments = pgTable(
     index("payments_shop_idx").on(t.shopId, t.id),
     index("payments_application_idx").on(t.applicationId),
     index("payments_ad_idx").on(t.adId),
+    index("payments_deal_item_idx").on(t.dealItemId),
     check(
       "payments_kind_target",
       // kind::text: the 'ad' value is added in the same migration, so it can't be used as the type yet.
-      sql`(${t.kind} = 'opening' and ${t.applicationId} is not null) or (${t.kind} = 'plan' and ${t.shopId} is not null and ${t.planId} is not null and ${t.months} > 0) or (${t.kind}::text = 'ad' and ${t.shopId} is not null and ${t.adId} is not null)`,
+      sql`(${t.kind} = 'opening' and ${t.applicationId} is not null) or (${t.kind} = 'plan' and ${t.shopId} is not null and ${t.planId} is not null and ${t.months} > 0) or (${t.kind}::text = 'ad' and ${t.shopId} is not null and ${t.adId} is not null) or (${t.kind}::text = 'deal' and ${t.shopId} is not null and ${t.dealItemId} is not null)`,
     ),
   ],
 );

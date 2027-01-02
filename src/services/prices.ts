@@ -5,11 +5,22 @@
  * wholesale step, never both: the buyer pays the lower one. Neither is ever written into the
  * variant, so they start and stop by themselves and nothing else thinks the shop changed a price.
  */
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { db, type Conn } from "../db";
-import { dealDays, dealItems, dealPrices, products, variants, wholesale, type Step } from "../db/schema";
+import {
+  dealDays,
+  dealItems,
+  dealPrices,
+  plans,
+  products,
+  shops,
+  variants,
+  wholesale,
+  type PaidTool,
+  type Step,
+} from "../db/schema";
 import { inShop, type ShopId } from "../db/scope";
-import { planAllows } from "./billing";
+import { getBilling, planAllows } from "./billing";
 import { isOn } from "./switches";
 
 /** The most pieces of one item in an order when the item has wholesale prices. */
@@ -153,4 +164,97 @@ export async function priceLines(
     });
   }
   return out;
+}
+
+/** planAllows for a list of many shops: a condition on `shops`, or none when every shop may use it. */
+export async function shopsWith(tool: PaidTool, conn: Conn = db): Promise<SQL | undefined> {
+  const s = await getBilling(conn);
+  if (!s.enabled || s.freeTools.includes(tool)) return undefined;
+  return sql`(${shops.planId} is null or exists (select 1 from ${plans}
+    where ${plans.id} = ${shops.planId} and ${tool} = any(${plans.tools})))`;
+}
+
+/** What a deal is shown against: the lowest price of the 30 days before, or today's if that is lower. */
+export const dealWas = (normalSantim: number, deal: Pick<Deal, "fromSantim">) =>
+  Math.min(normalSantim, deal.fromSantim);
+
+export const percentOff = (was: number, now: number) => Math.floor(((was - now) * 100) / was);
+
+type CardPrice = {
+  priceFrom: number;
+  priceTo: number;
+  wasFrom: number | null;
+  salePct: number | null;
+};
+
+/**
+ * Item cards with what buyers pay now: a running deal, or the first step of an item sold only in
+ * larger amounts. Everything that lists items for buyers ends here (catalogue.ts, marketplace.ts).
+ */
+export async function pricedNow<T extends CardPrice & { id: number }>(
+  cards: T[],
+): Promise<Array<T & { dealEndsAt: string | null; atLeast: number | null }>> {
+  const plain = cards.map((c) => ({
+    ...c,
+    dealEndsAt: null as string | null,
+    atLeast: null as number | null,
+  }));
+  const ids = cards.map((c) => c.id);
+  if (!ids.length) return plain;
+  const inDeal = (await isOn("deals"))
+    ? await db
+        .select({ id: dealItems.productId })
+        .from(dealItems)
+        .innerJoin(dealDays, eq(dealDays.id, dealItems.dealId))
+        .where(
+          and(
+            inArray(dealItems.productId, ids),
+            eq(dealItems.status, "approved"),
+            sql`${dealDays.cancelledAt} is null and ${dealDays.startsAt} <= now() and ${dealDays.endsAt} > now()`,
+          ),
+        )
+    : [];
+  const onlyMany = (await isOn("wholesale"))
+    ? await db
+        .select({ id: wholesale.productId, steps: wholesale.steps })
+        .from(wholesale)
+        .innerJoin(shops, eq(shops.id, wholesale.shopId))
+        .where(and(inArray(wholesale.productId, ids), eq(wholesale.only, true), await shopsWith("wholesale")))
+    : [];
+  const special = [...new Set([...inDeal, ...onlyMany].map((r) => r.id))];
+  if (!special.length) return plain;
+  const rows = await db
+    .select({ id: variants.id, productId: variants.productId, priceSantim: variants.priceSantim })
+    .from(variants)
+    .where(and(inArray(variants.productId, special), eq(variants.active, true)))
+    .orderBy(variants.priceSantim, variants.id);
+  const deals = await liveDeals(inDeal.length ? rows.map((r) => r.id) : []);
+  const firstStep = new Map(onlyMany.map((w) => [w.id, w.steps[0]!]));
+  return plain.map((c) => {
+    const first = firstStep.get(c.id);
+    const now = rows
+      .filter((r) => r.productId === c.id)
+      .map((r) => {
+        const deal = deals.get(r.id);
+        const step =
+          first && first.offSantim < r.priceSantim ? r.priceSantim - first.offSantim : r.priceSantim;
+        return deal && deal.priceSantim < step
+          ? { price: deal.priceSantim, was: dealWas(r.priceSantim, deal), ends: deal.endsAt }
+          : { price: step, was: null, ends: null };
+      })
+      .sort((a, b) => a.price - b.price);
+    const best = now[0];
+    // Nothing special about it: its own crossed-out price, if it has one, stays.
+    if (!best || (!first && !now.some((n) => n.ends))) return c;
+    const pct = best.was === null ? null : percentOff(best.was, best.price) || null;
+    return {
+      ...c,
+      priceFrom: best.price,
+      priceTo: now[now.length - 1]!.price,
+      wasFrom: pct === null ? null : best.was,
+      salePct: pct,
+      dealEndsAt: best.ends?.toISOString() ?? null,
+      atLeast: first?.qty ?? null,
+    };
+  });
 }
