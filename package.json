@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "tsx watch --clear-screen=false src/index.ts",
-    "build": "rm -rf dist && esbuild src/index.ts scripts/*.ts --bundle --platform=node --format=esm --target=node22 --packages=external --sourcemap --outdir=dist --outbase=. --log-level=warning",
+    "build": "rm -rf dist && esbuild src/index.ts scripts/*.ts --bundle --platform=node --format=esm --target=node22 --packages=external --sourcemap --outdir=dist --outbase=. --log-level=warning && esbuild src/photo/child.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/photo/child.js --log-level=warning && cp node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm dist/photo/",
     "start": "node dist/scripts/migrate.js && node dist/src/index.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
@@ -40,6 +40,7 @@
     "esbuild": "^0.28.2",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
+    "onnxruntime-web": "1.31.1",
     "prettier": "^3.10.2",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",

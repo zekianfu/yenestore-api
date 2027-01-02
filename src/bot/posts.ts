@@ -11,6 +11,7 @@ import { sharedRateLimit } from "../lib/rate-limit";
 import { both, pick, type Lang, type Say } from "../lib/say";
 import { chooseShop, editsAShop, keepPost, readingChannel, type Arrived } from "../services/posts";
 import { isOn } from "../services/switches";
+import { answerPhoto } from "./photo-find";
 import { setCanMessage, upsertTelegramUser } from "../services/users";
 
 const OFF = both(
@@ -75,13 +76,15 @@ export function postHandlers(
     if (await once(ctx, "off")) await ctx.reply(pick(OFF, await say.langFor(ctx.from.id)));
   });
 
-  // A photo from anyone else: the way in, once for an album or a pile of them.
+  // A photo from anyone else: what looks like it, when that is switched on (bot/photo-find.ts). If not,
+  // the way in, once for an album or a pile of them.
   bot.on(["message:photo", "message:document"], async (ctx, next) => {
     if (ctx.chat.type !== "private" || ctx.msg.via_bot || !photoIn(ctx.msg as Message)) return next();
     await upsertTelegramUser(ctx.from);
     await setCanMessage(ctx.from.id, true);
-    if (!(await once(ctx, "photo"))) return;
     const lang = await say.langFor(ctx.from.id);
+    if (await answerPhoto(ctx, lang)) return;
+    if (!(await once(ctx, "photo"))) return;
     await ctx.reply(pick(say.start, lang), {
       reply_markup: new InlineKeyboard().webApp(pick(say.open, lang), env.MINIAPP_URL),
     });

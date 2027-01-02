@@ -49,10 +49,11 @@ export const SWITCHES = [
   "wholesale",
   "sell_one",
   "auctions",
+  "photo_search",
 ] as const;
 export type SwitchKey = (typeof SWITCHES)[number];
 
-/** Switches that start OFF on a fresh database (optional sign-up checks turned on later). */
+/** Switches that start OFF: optional sign-up checks, and what needs more memory from the server. */
 export const DEFAULT_OFF: ReadonlySet<SwitchKey> = new Set([
   "signup_proof",
   "signup_tin",
@@ -62,6 +63,7 @@ export const DEFAULT_OFF: ReadonlySet<SwitchKey> = new Set([
   "signup_terms",
   "signup_approval",
   "signup_reapply_wait",
+  "photo_search",
 ]);
 
 /** What a person sees when they run into a switched-off feature. */
@@ -102,6 +104,7 @@ const OFF_MESSAGE: Record<SwitchKey, string> = {
   wholesale: "Wholesale prices are paused for now.",
   sell_one: "Selling one thing is paused for now. Please try again later.",
   auctions: "Auctions are paused for now. Running auctions get back the time they miss.",
+  photo_search: "Searching with a photo is off for now. Please search with words.",
   foryou: "For you is paused for now. Popular items are shown instead.",
 };
 

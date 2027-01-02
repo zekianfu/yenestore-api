@@ -62,6 +62,7 @@ describe("feature switches", () => {
         "signup_terms",
         "signup_approval",
         "signup_reapply_wait",
+        "photo_search",
       ],
     });
     const list = (await (await call("/v1/admin/switches", boss)).json()) as {
@@ -105,9 +106,11 @@ describe("feature switches", () => {
       "wholesale",
       "sell_one",
       "auctions",
+      "photo_search",
     ]);
-    expect(list.switches.filter((x) => !x.key.startsWith("signup_")).every((x) => x.on)).toBe(true);
-    expect(list.switches.filter((x) => x.key.startsWith("signup_")).every((x) => !x.on)).toBe(true);
+    const startsOff = (key: string) => key.startsWith("signup_") || key === "photo_search";
+    expect(list.switches.filter((x) => !startsOff(x.key)).every((x) => x.on)).toBe(true);
+    expect(list.switches.filter((x) => startsOff(x.key)).every((x) => !x.on)).toBe(true);
 
     for (const u of [reviewer, owner, buyer]) {
       expect((await call("/v1/admin/switches", u)).status).toBe(403);
@@ -136,6 +139,7 @@ describe("feature switches", () => {
         "signup_approval",
         "signup_reapply_wait",
         "ordering",
+        "photo_search",
       ],
     });
 

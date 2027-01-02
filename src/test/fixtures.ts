@@ -52,7 +52,7 @@ export async function resetDb() {
     shop_money_settings, shop_follows, shop_posts, shop_follow_state, verify_requests, requests,
     product_search, search_same, search_days, search_totals, shop_search_days, shop_search_words,
     price_history, wholesale, deal_days, deal_items, deal_prices, deal_reminders, bids, bid_limits, auctions,
-    post_messages, post_items, post_batches,
+    post_messages, post_items, post_batches, product_looks,
     group_members, groups, group_offers, bans, strikes, cheat_flags,
     shops, users restart identity cascade`);
   // The words that mean the same, as the migration made them.

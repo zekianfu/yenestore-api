@@ -140,6 +140,15 @@ export interface ChatAnswer {
   keyboard: InlineKeyboard;
 }
 
+/** "1. Habesha kemis" with a link, and under it "3,200 ETB · Kidus Fashion". */
+export const listed = (items: readonly FoundCard[], lang: Lang) =>
+  items.map(
+    (i, n) =>
+      `${n + 1}. <a href="${html(productLink(env.TELEGRAM_BOT_USERNAME, i.shop.code, i.publicId))}">${html(i.name)}</a>\n${html(
+        line(price(i, lang), i.shop.name, i.inStock ? null : pick(SOLD_OUT, lang)),
+      )}`,
+  );
+
 /** Null when searching is switched off. */
 export async function chatAnswer(
   said: string,
@@ -156,12 +165,7 @@ export async function chatAnswer(
     throw err;
   }
   const items = (r.total ? r.items : once(r.near.flatMap((n) => n.items))).slice(0, SHOWN);
-  const lines = items.map(
-    (i, n) =>
-      `${n + 1}. <a href="${html(productLink(bot, i.shop.code, i.publicId))}">${html(i.name)}</a>\n${html(
-        line(price(i, lang), i.shop.name, i.inStock ? null : pick(SOLD_OUT, lang)),
-      )}`,
-  );
+  const lines = listed(items, lang);
   const fixed = r.fixed
     ? pick(both(`Showing “${html(r.fixed.to)}”.`, `የሚታየው፦ “${html(r.fixed.to)}”`), lang)
     : null;

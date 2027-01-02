@@ -264,6 +264,14 @@ CREATE TABLE "price_history" (
 	"at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "product_looks" (
+	"product_id" integer PRIMARY KEY NOT NULL,
+	"shop_id" integer NOT NULL,
+	"photo" text NOT NULL,
+	"numbers" "bytea",
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "strikes" (
 	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "strikes_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
 	"user_id" bigint NOT NULL,
@@ -341,6 +349,7 @@ ALTER TABLE "post_items" ADD CONSTRAINT "post_items_product_fk" FOREIGN KEY ("sh
 ALTER TABLE "post_messages" ADD CONSTRAINT "post_messages_batch_id_post_batches_id_fk" FOREIGN KEY ("batch_id") REFERENCES "public"."post_batches"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "post_messages" ADD CONSTRAINT "post_messages_item_id_post_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."post_items"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "price_history" ADD CONSTRAINT "price_history_variant_fk" FOREIGN KEY ("shop_id","variant_id") REFERENCES "public"."variants"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "product_looks" ADD CONSTRAINT "product_looks_product_fk" FOREIGN KEY ("shop_id","product_id") REFERENCES "public"."products"("shop_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "strikes" ADD CONSTRAINT "strikes_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "strikes" ADD CONSTRAINT "strikes_shop_id_shops_id_fk" FOREIGN KEY ("shop_id") REFERENCES "public"."shops"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "strikes" ADD CONSTRAINT "strikes_ban_id_bans_id_fk" FOREIGN KEY ("ban_id") REFERENCES "public"."bans"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -393,6 +402,8 @@ CREATE INDEX "post_messages_album_idx" ON "post_messages" USING btree ("chat_id"
 CREATE INDEX "post_messages_file_idx" ON "post_messages" USING btree ("file_uid");--> statement-breakpoint
 CREATE INDEX "post_messages_item_idx" ON "post_messages" USING btree ("item_id");--> statement-breakpoint
 CREATE INDEX "price_history_variant_idx" ON "price_history" USING btree ("variant_id","at");--> statement-breakpoint
+CREATE INDEX "product_looks_shop_idx" ON "product_looks" USING btree ("shop_id");--> statement-breakpoint
+CREATE INDEX "product_looks_updated_idx" ON "product_looks" USING btree ("updated_at","product_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "strikes_once" ON "strikes" USING btree ("user_id","about");--> statement-breakpoint
 CREATE INDEX "strikes_phone_idx" ON "strikes" USING btree ("phone");--> statement-breakpoint
 CREATE INDEX "strikes_status_idx" ON "strikes" USING btree ("status","id");--> statement-breakpoint

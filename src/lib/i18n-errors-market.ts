@@ -70,4 +70,10 @@ export const MARKET_AM: Record<string, string> = {
   // Posts become items
   "This is no longer in the list.": "ይህ ከአሁን በኋላ በዝርዝሩ ውስጥ የለም።",
   "Say how many you have of each.": "ከእያንዳንዱ ስንት እንዳለዎት ይጻፉ።",
+  // Search with a photo
+  "Searching with a photo is off for now. Please search with words.": "በፎቶ መፈለግ ለጊዜው ጠፍቷል። እባክዎ በቃላት ይፈልጉ።",
+  "Photo search can't answer right now. Please try again in a minute.":
+    "በፎቶ መፈለጊያው አሁን መመለስ አልቻለም። እባክዎ ከአንድ ደቂቃ በኋላ እንደገና ይሞክሩ።",
+  "Too many photos in a short time. Please wait a little.": "በአጭር ጊዜ ብዙ ፎቶዎች ተልከዋል። እባክዎ ትንሽ ይጠብቁ።",
+  "This photo can't be read. Please try another one.": "ይህ ፎቶ ሊነበብ አልቻለም። እባክዎ ሌላ ይሞክሩ።",
 };
