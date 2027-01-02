@@ -66,6 +66,8 @@ export const MARKET_AM: Record<string, string> = {
     "በጨረታዎ ላይ ሰዎች ዋጋ እየሰጡ ነው። እስኪያበቃ ይጠብቁ ወይም መጀመሪያ ያቁሙት።",
   "People are waiting in a group to buy together. Wait until it ends, or stop it first.":
     "ሰዎች አብረው ለመግዛት በቡድን እየጠበቁ ነው። እስኪያበቃ ይጠብቁ ወይም መጀመሪያ ያቁሙት።",
+  // Saved items
+  "Save the item first.": "መጀመሪያ ዕቃውን ያስቀምጡ።",
   // Wholesale prices
   "Wholesale prices come with a bigger plan.": "የጅምላ ዋጋ ከትልቅ ጥቅል ጋር ይመጣል።",
   "At most 4 steps.": "ቢበዛ 4 ደረጃዎች።",
@@ -128,6 +130,7 @@ export const MARKET_AM: Record<string, string> = {
 /** Sentences with a number in them (joined to AM_PATTERNS in i18n-errors.ts). */
 export const MARKET_PATTERNS: Array<[RegExp, string]> = [
   [/^The shop sells this from (\d+) pieces\.$/, "ሱቁ ይህን የሚሸጠው ከ$1 ፍሬ ጀምሮ ነው።"],
+  [/^At most (\d+) saved items\. Take one off first\.$/, "ቢበዛ $1 የተቀመጡ ዕቃዎች። መጀመሪያ አንዱን ያውጡ።"],
   [/^At most (\d+) items from one shop\.$/, "ከአንድ ሱቅ ቢበዛ $1 ዕቃዎች።"],
   [/^Give a price for every version of (.+)\.$/, "ለእያንዳንዱ የ$1 ዓይነት ዋጋ ይስጡ።"],
   [

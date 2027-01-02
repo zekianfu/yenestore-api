@@ -8,6 +8,7 @@ import { auctionSweep, cleanAuctions } from "../services/auctions";
 import { applyBans, cleanBans } from "../services/bans";
 import { auctionPostTurn } from "../services/channels";
 import { groupSweep } from "../services/groups";
+import { savedSweep } from "../services/saved";
 import { cleanDeals, tellStarted } from "../services/deals";
 import { cleanEarn, earnSweep } from "../services/earn";
 
@@ -18,6 +19,7 @@ const STEPS: Step[] = [
   { name: "auctions", run: () => auctionSweep() },
   { name: "auction posts", run: () => auctionPostTurn() },
   { name: "groups", run: () => groupSweep() },
+  { name: "saved", run: () => savedSweep() },
   { name: "deals", run: () => tellStarted() },
   { name: "earn", run: () => earnSweep() },
 ];

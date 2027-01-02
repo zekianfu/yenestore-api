@@ -195,6 +195,36 @@ export const dealReminders = pgTable(
   (t) => [primaryKey({ columns: [t.dealId, t.userId] }), index("deal_reminders_user_idx").on(t.userId)],
 );
 
+// ── Saved items ──────────────────────────────────────────────
+
+/** The heart on an item (services/saved.ts), with what it cost then. Deleted with the account. */
+export const savedItems = pgTable(
+  "saved_items",
+  {
+    userId: person()
+      .notNull()
+      .references(() => users.id),
+    shopId: integer().notNull(),
+    productId: integer().notNull(),
+    priceSantim: santim().notNull(),
+    /** "Tell me when it's back": one message, then off. */
+    wantBack: boolean().notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.productId] }),
+    foreignKey({
+      name: "saved_items_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }),
+    index("saved_items_product_idx").on(t.shopId, t.productId),
+    index("saved_items_back_idx")
+      .on(t.productId)
+      .where(sql`${t.wantBack}`),
+  ],
+);
+
 // ── Share and earn ───────────────────────────────────────────
 
 /** What a shop gives people who share its items (services/earn.ts). No row: off. */

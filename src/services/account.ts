@@ -29,6 +29,7 @@ import {
   interestHides,
   computerLogins,
   dealReminders,
+  savedItems,
   itemAlerts,
   jobs,
   orders,
@@ -253,6 +254,7 @@ export async function deleteAccount(userId: number): Promise<void> {
     await forgetInBans(tx, userId);
     await forgetBidder(tx, userId);
     await forgetMember(tx, userId);
+    await tx.delete(savedItems).where(eq(savedItems.userId, userId));
     await tx.delete(dealReminders).where(eq(dealReminders.userId, userId));
     await forgetInEarn(tx, userId);
 
