@@ -199,6 +199,18 @@ describe("what a search finds", () => {
     expect((await look("cheap phone", { sort: "new" })).sort).toBe("new");
   });
 
+  it("nothing asked but the newest: every item that may show", async () => {
+    const shown = MARKET.filter((s) => (s.status ?? "open") === "open").flatMap((s) =>
+      s.items.filter((i) => (i.status ?? "active") === "active"),
+    ).length;
+    const r = await look("", { sort: "new" });
+    expect(r.total).toBe(shown);
+    expect(r.items.length).toBe(24);
+    expect(r.next).toBe(2);
+    expect((await findFilters({ q: "", sort: "new" })).total).toBe(shown);
+    expect((await look("", { sort: "up" })).total).toBe(0);
+  });
+
   it("reads anything without breaking", async () => {
     for (const q of [
       "'",

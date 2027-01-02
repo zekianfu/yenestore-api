@@ -691,6 +691,9 @@ export async function shopsNamed(text: string, limit: number, typing = false) {
 
 // ── One search ───────────────────────────────────────────────
 
+/** Nothing asked but "newest first": every item, as "New listings · See all" opens it. */
+const everything = (input: Pick<FindInput, "q" | "sort">) => input.sort === "new" && !input.q.trim();
+
 export async function find(input: FindInput) {
   const scope: Scope = { shopId: input.shop?.id ?? null, paused: input.shop?.row.status === "paused" };
   // The shop's own search works even while the marketplace is switched off.
@@ -701,7 +704,7 @@ export async function find(input: FindInput) {
   const lex = await lexicon();
   let r = readSearch(input.q, lex, { exact: input.exact });
   let parts = partsOf(r, chosen);
-  const nothing = parts.length === 0;
+  const nothing = parts.length === 0 && !everything(input);
   let total = nothing ? 0 : await countOf(parts, scope);
   if (r.fixed) {
     // Never fix a word that finds something as typed: it may be in a description, or new today.
@@ -848,7 +851,7 @@ export interface FilterValue {
  * How many items each filter would leave. A group is counted as if nothing in it were chosen, so
  * the other choices keep their numbers ("White 12, Black 9" while White is on).
  */
-export async function findFilters(input: Pick<FindInput, "q" | "chosen" | "exact" | "shop">) {
+export async function findFilters(input: Pick<FindInput, "q" | "chosen" | "exact" | "shop" | "sort">) {
   const scope: Scope = { shopId: input.shop?.id ?? null, paused: input.shop?.row.status === "paused" };
   if (scope.shopId === null) await requireOn("marketplace");
   const c = input.chosen ?? NOTHING_CHOSEN;
@@ -903,7 +906,7 @@ export async function findFilters(input: Pick<FindInput, "q" | "chosen" | "exact
             where t.tag like 'both:%' and failed <@ array['colour', 'size'] group by t.tag`
         : sql``
     }`);
-  const total = parts.length ? await countOf(parts, scope) : 0;
+  const total = parts.length || everything(input) ? await countOf(parts, scope) : 0;
 
   const counts = new Map<string, { n: number; brand: string | null }>();
   const number = (k: string) => Number(rows.find((x) => x.k === k)?.n ?? 0);
