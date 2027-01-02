@@ -5,6 +5,7 @@ import { inShop, type ShopId } from "../db/scope";
 import { ApiError } from "../lib/errors";
 import { normalizeSearch } from "../lib/text";
 import { kindOf } from "./kinds";
+import { dealWas, liveDeals, MAX_WHOLESALE_QTY, pricedNow, stepsOf } from "./prices";
 import { mediaUrl } from "./storage";
 
 /** The product fields the shop's kind shows now: a field the super admin removed stays saved
@@ -131,7 +132,7 @@ export async function listProducts(shopId: ShopId, query: ListQuery = {}) {
     .limit(limit + 1);
 
   const more = rows.length > limit;
-  const page = rows.slice(0, limit);
+  const page = await pricedNow(rows.slice(0, limit));
   const showCondition = (await shownFields(shopId, query.shopType)).has("condition");
   return {
     items: page.map(({ id: _id, available: left, photo, firstOption, condition, ...rest }) => ({
@@ -177,7 +178,12 @@ export async function getProduct(shopId: ShopId, publicId: string, shopType?: st
       .orderBy(asc(variants.sort), asc(variants.id)),
   ]);
   if (variantRows.length === 0) throw new ApiError(404, "not_found", "This item is no longer available.");
-  const shown = await shownFields(shopId, shopType);
+  const [shown, deals, steps] = [
+    await shownFields(shopId, shopType),
+    await liveDeals(variantRows.map((v) => v.id)),
+    (await stepsOf(shopId, [product.id])).get(product.id),
+  ];
+  const ends = [...deals.values()].map((d) => d.endsAt.getTime());
 
   return {
     publicId: product.publicId,
@@ -188,11 +194,18 @@ export async function getProduct(shopId: ShopId, publicId: string, shopType?: st
     optionNames: product.optionNames,
     priceUnit: product.priceUnit,
     photos: photos.flatMap((p) => mediaUrl(p.url) ?? []),
+    /** Deals day: when the price goes back, with this server's time to count from. */
+    dealEndsAt: ends.length ? new Date(Math.min(...ends)).toISOString() : null,
+    now: new Date().toISOString(),
+    /** Wholesale steps, each an amount off the normal price (services/wholesale.ts). */
+    wholesale: steps ? { ...steps, maxQty: MAX_WHOLESALE_QTY } : null,
     variants: variantRows.map((v) => ({
       id: v.id,
       options: v.options,
-      priceSantim: v.priceSantim,
-      wasPriceSantim: v.wasPriceSantim,
+      // What one costs now: a running deal, or the normal price.
+      priceSantim: deals.get(v.id)?.priceSantim ?? v.priceSantim,
+      wasPriceSantim: deals.has(v.id) ? dealWas(v.priceSantim, deals.get(v.id)!) : v.wasPriceSantim,
+      normalSantim: v.priceSantim,
       // Exact counts are the shop's business; buyers see "in stock", "only N left" or "sold out".
       left: v.available <= 0 ? 0 : v.available <= 3 ? v.available : null,
       inStock: v.available > 0,
@@ -231,9 +244,11 @@ export async function priceCart(shopId: ShopId, variantIds: number[]) {
       ),
     )
     .groupBy(variants.id, products.id);
+  const deals = await liveDeals(rows.map((r) => r.variantId));
   // Exact stock stays the shop's business, as on the product page.
   return rows.map(({ available: left, ...rest }) => ({
     ...rest,
+    priceSantim: deals.get(rest.variantId)?.priceSantim ?? rest.priceSantim,
     inStock: left > 0,
     left: left <= 0 ? 0 : left <= 3 ? left : null,
   }));

@@ -1,5 +1,6 @@
 -- Waits at most 10 seconds for a busy table, then fails whole (and is tried again), so orders never queue behind it.
 SET LOCAL lock_timeout = '10s';--> statement-breakpoint
+ALTER TYPE "public"."payment_kind" ADD VALUE 'deal';--> statement-breakpoint
 CREATE TABLE "auctions" (
 	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "auctions_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
 	"public_id" varchar(10) NOT NULL,
@@ -106,6 +107,7 @@ CREATE TABLE "deal_days" (
 	"tell" boolean DEFAULT false NOT NULL,
 	"told_at" timestamp with time zone,
 	"cancelled_at" timestamp with time zone,
+	"cancel_note" varchar(300),
 	"created_by" bigint NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "deal_days_time" CHECK ("deal_days"."ends_at" > "deal_days"."starts_at"),
@@ -123,7 +125,7 @@ CREATE TABLE "deal_items" (
 	"decided_by" bigint,
 	"decided_at" timestamp with time zone,
 	"top" boolean DEFAULT false NOT NULL,
-	"top_until" timestamp with time zone,
+	"known_since" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "deal_items_status" CHECK ("deal_items"."status" in ('waiting', 'approved', 'declined', 'withdrawn'))
 );
@@ -143,6 +145,76 @@ CREATE TABLE "deal_reminders" (
 	"user_id" bigint NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "deal_reminders_deal_id_user_id_pk" PRIMARY KEY("deal_id","user_id")
+);
+--> statement-breakpoint
+CREATE TABLE "earn_items" (
+	"shop_id" integer NOT NULL,
+	"product_id" integer NOT NULL,
+	CONSTRAINT "earn_items_shop_id_product_id_pk" PRIMARY KEY("shop_id","product_id")
+);
+--> statement-breakpoint
+CREATE TABLE "earn_links" (
+	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "earn_links_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"code" varchar(12) NOT NULL,
+	"user_id" bigint NOT NULL,
+	"shop_id" integer NOT NULL,
+	"product_id" integer NOT NULL,
+	"opened" integer DEFAULT 0 NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "earn_payouts" (
+	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "earn_payouts_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"shop_id" integer NOT NULL,
+	"user_id" bigint NOT NULL,
+	"amount_santim" bigint NOT NULL,
+	"receipt_key" varchar(120),
+	"said_by" bigint NOT NULL,
+	"said_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"got_at" timestamp with time zone,
+	"denied_at" timestamp with time zone,
+	CONSTRAINT "earn_payouts_amount" CHECK ("earn_payouts"."amount_santim" > 0),
+	CONSTRAINT "earn_payouts_answer" CHECK ("earn_payouts"."got_at" is null or "earn_payouts"."denied_at" is null)
+);
+--> statement-breakpoint
+CREATE TABLE "earn_people" (
+	"user_id" bigint PRIMARY KEY NOT NULL,
+	"telebirr" varchar(16) NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "earn_settings" (
+	"shop_id" integer PRIMARY KEY NOT NULL,
+	"active" boolean DEFAULT false NOT NULL,
+	"percent" smallint DEFAULT 5 NOT NULL,
+	"everything" boolean DEFAULT true NOT NULL,
+	"stopped_at" timestamp with time zone,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "earn_settings_percent" CHECK ("earn_settings"."percent" between 1 and 50)
+);
+--> statement-breakpoint
+CREATE TABLE "earn_visits" (
+	"user_id" bigint NOT NULL,
+	"product_id" integer NOT NULL,
+	"link_id" integer NOT NULL,
+	"at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "earn_visits_user_id_product_id_pk" PRIMARY KEY("user_id","product_id")
+);
+--> statement-breakpoint
+CREATE TABLE "earnings" (
+	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "earnings_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"user_id" bigint NOT NULL,
+	"shop_id" integer NOT NULL,
+	"order_id" integer NOT NULL,
+	"product_id" integer NOT NULL,
+	"percent" smallint NOT NULL,
+	"paid_santim" bigint NOT NULL,
+	"amount_santim" bigint NOT NULL,
+	"payout_id" integer,
+	"voided_at" timestamp with time zone,
+	"void_why" varchar(8),
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "earnings_amount" CHECK ("earnings"."amount_santim" > 0 and "earnings"."amount_santim" <= "earnings"."paid_santim")
 );
 --> statement-breakpoint
 CREATE TABLE "group_members" (
@@ -226,6 +298,7 @@ CREATE TABLE "wholesale" (
 );
 --> statement-breakpoint
 ALTER TABLE "channel_posts" DROP CONSTRAINT "channel_posts_kind";--> statement-breakpoint
+ALTER TABLE "payments" DROP CONSTRAINT "payments_kind_target";--> statement-breakpoint
 ALTER TABLE "channel_posts" ADD COLUMN "auction_id" integer;--> statement-breakpoint
 ALTER TABLE "channel_posts" ADD COLUMN "shown" varchar(60);--> statement-breakpoint
 ALTER TABLE "channel_posts" ADD COLUMN "shown_at" timestamp with time zone;--> statement-breakpoint
@@ -233,6 +306,7 @@ ALTER TABLE "order_items" ADD COLUMN "normal_price_santim" bigint;--> statement-
 ALTER TABLE "order_items" ADD COLUMN "price_kind" varchar(10);--> statement-breakpoint
 ALTER TABLE "order_items" ADD COLUMN "deal_item_id" integer;--> statement-breakpoint
 ALTER TABLE "orders" ADD COLUMN "source" varchar(8) DEFAULT 'cart' NOT NULL;--> statement-breakpoint
+ALTER TABLE "payments" ADD COLUMN "deal_item_id" integer;--> statement-breakpoint
 ALTER TABLE "plans" ADD COLUMN "tools" text[] DEFAULT '{}' NOT NULL;--> statement-breakpoint
 ALTER TABLE "variant_stock" ADD COLUMN "set_aside" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 ALTER TABLE "auctions" ADD CONSTRAINT "auctions_shop_id_shops_id_fk" FOREIGN KEY ("shop_id") REFERENCES "public"."shops"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -260,6 +334,21 @@ ALTER TABLE "deal_prices" ADD CONSTRAINT "deal_prices_deal_item_id_deal_items_id
 ALTER TABLE "deal_prices" ADD CONSTRAINT "deal_prices_variant_fk" FOREIGN KEY ("shop_id","variant_id") REFERENCES "public"."variants"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "deal_reminders" ADD CONSTRAINT "deal_reminders_deal_id_deal_days_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."deal_days"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "deal_reminders" ADD CONSTRAINT "deal_reminders_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_items" ADD CONSTRAINT "earn_items_product_fk" FOREIGN KEY ("shop_id","product_id") REFERENCES "public"."products"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_links" ADD CONSTRAINT "earn_links_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_links" ADD CONSTRAINT "earn_links_product_fk" FOREIGN KEY ("shop_id","product_id") REFERENCES "public"."products"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_payouts" ADD CONSTRAINT "earn_payouts_shop_id_shops_id_fk" FOREIGN KEY ("shop_id") REFERENCES "public"."shops"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_payouts" ADD CONSTRAINT "earn_payouts_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_payouts" ADD CONSTRAINT "earn_payouts_said_by_users_id_fk" FOREIGN KEY ("said_by") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_people" ADD CONSTRAINT "earn_people_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_settings" ADD CONSTRAINT "earn_settings_shop_id_shops_id_fk" FOREIGN KEY ("shop_id") REFERENCES "public"."shops"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_visits" ADD CONSTRAINT "earn_visits_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_visits" ADD CONSTRAINT "earn_visits_product_id_products_id_fk" FOREIGN KEY ("product_id") REFERENCES "public"."products"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earn_visits" ADD CONSTRAINT "earn_visits_link_id_earn_links_id_fk" FOREIGN KEY ("link_id") REFERENCES "public"."earn_links"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earnings" ADD CONSTRAINT "earnings_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earnings" ADD CONSTRAINT "earnings_payout_id_earn_payouts_id_fk" FOREIGN KEY ("payout_id") REFERENCES "public"."earn_payouts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earnings" ADD CONSTRAINT "earnings_order_fk" FOREIGN KEY ("shop_id","order_id") REFERENCES "public"."orders"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "earnings" ADD CONSTRAINT "earnings_product_fk" FOREIGN KEY ("shop_id","product_id") REFERENCES "public"."products"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "group_members" ADD CONSTRAINT "group_members_group_id_groups_id_fk" FOREIGN KEY ("group_id") REFERENCES "public"."groups"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "group_members" ADD CONSTRAINT "group_members_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "group_members" ADD CONSTRAINT "group_members_variant_fk" FOREIGN KEY ("shop_id","variant_id") REFERENCES "public"."variants"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -296,6 +385,17 @@ CREATE INDEX "deal_items_shop_idx" ON "deal_items" USING btree ("shop_id","deal_
 CREATE INDEX "deal_items_status_idx" ON "deal_items" USING btree ("deal_id","status");--> statement-breakpoint
 CREATE INDEX "deal_prices_variant_idx" ON "deal_prices" USING btree ("variant_id");--> statement-breakpoint
 CREATE INDEX "deal_reminders_user_idx" ON "deal_reminders" USING btree ("user_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "earn_links_code_key" ON "earn_links" USING btree ("code");--> statement-breakpoint
+CREATE UNIQUE INDEX "earn_links_person_item" ON "earn_links" USING btree ("user_id","product_id");--> statement-breakpoint
+CREATE INDEX "earn_links_shop_idx" ON "earn_links" USING btree ("shop_id");--> statement-breakpoint
+CREATE INDEX "earn_payouts_user_idx" ON "earn_payouts" USING btree ("user_id","id");--> statement-breakpoint
+CREATE INDEX "earn_payouts_shop_idx" ON "earn_payouts" USING btree ("shop_id","id");--> statement-breakpoint
+CREATE INDEX "earn_visits_link_idx" ON "earn_visits" USING btree ("link_id");--> statement-breakpoint
+CREATE INDEX "earn_visits_at_idx" ON "earn_visits" USING btree ("at");--> statement-breakpoint
+CREATE UNIQUE INDEX "earnings_once" ON "earnings" USING btree ("order_id","product_id");--> statement-breakpoint
+CREATE INDEX "earnings_user_idx" ON "earnings" USING btree ("user_id","shop_id");--> statement-breakpoint
+CREATE INDEX "earnings_shop_idx" ON "earnings" USING btree ("shop_id","user_id");--> statement-breakpoint
+CREATE INDEX "earnings_payout_idx" ON "earnings" USING btree ("payout_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "group_members_once" ON "group_members" USING btree ("group_id","user_id") WHERE "group_members"."status" <> 'out';--> statement-breakpoint
 CREATE UNIQUE INDEX "group_members_phone_once" ON "group_members" USING btree ("group_id","phone") WHERE "group_members"."status" <> 'out';--> statement-breakpoint
 CREATE INDEX "group_members_user_idx" ON "group_members" USING btree ("user_id","id");--> statement-breakpoint
@@ -311,8 +411,11 @@ CREATE INDEX "strikes_phone_idx" ON "strikes" USING btree ("phone");--> statemen
 CREATE INDEX "strikes_status_idx" ON "strikes" USING btree ("status","id");--> statement-breakpoint
 CREATE INDEX "strikes_shop_idx" ON "strikes" USING btree ("shop_id");--> statement-breakpoint
 CREATE INDEX "wholesale_shop_idx" ON "wholesale" USING btree ("shop_id");--> statement-breakpoint
+ALTER TABLE "payments" ADD CONSTRAINT "payments_deal_item_id_deal_items_id_fk" FOREIGN KEY ("deal_item_id") REFERENCES "public"."deal_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "order_items_deal_idx" ON "order_items" USING btree ("deal_item_id") WHERE "order_items"."deal_item_id" is not null;--> statement-breakpoint
+CREATE INDEX "payments_deal_item_idx" ON "payments" USING btree ("deal_item_id");--> statement-breakpoint
 ALTER TABLE "channel_posts" ADD CONSTRAINT "channel_posts_kind" CHECK ("channel_posts"."kind" in ('items', 'discounts', 'reopen', 'follow', 'own', 'auction'));--> statement-breakpoint
+ALTER TABLE "payments" ADD CONSTRAINT "payments_kind_target" CHECK (("payments"."kind" = 'opening' and "payments"."application_id" is not null) or ("payments"."kind" = 'plan' and "payments"."shop_id" is not null and "payments"."plan_id" is not null and "payments"."months" > 0) or ("payments"."kind"::text = 'ad' and "payments"."shop_id" is not null and "payments"."ad_id" is not null) or ("payments"."kind"::text = 'deal' and "payments"."shop_id" is not null and "payments"."deal_item_id" is not null));--> statement-breakpoint
 ALTER TABLE "variant_stock" ADD CONSTRAINT "variant_stock_set_aside" CHECK ("variant_stock"."set_aside" >= 0);--> statement-breakpoint
 -- Plans that cost something include the new paid tools; the super admin can change each plan.
 UPDATE "plans" SET "tools" = '{group,deals,earn,wholesale,auction}' WHERE "monthly_santim" > 0;--> statement-breakpoint

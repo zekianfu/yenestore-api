@@ -11,10 +11,13 @@
  * block is data (never run), with "<" escaped so it can't close the tag.
  */
 import { formatEtb } from "./money";
+import { momentBoth } from "./say";
 
 export type Hl = "en" | "am";
 
 export interface PageCtx {
+  /** A Deals day runs or comes within a week: the menu shows it. */
+  deals?: boolean;
   /** The site's own address, without a trailing slash: https://yenestore.net */
   base: string;
   bot: string;
@@ -49,6 +52,10 @@ export const GET_TELEGRAM = "https://telegram.org/apps";
 // ── Words ───────────────────────────────────────────────────
 
 const W = {
+  deals: { en: "Deals", am: "ቅናሾች" },
+  noDeals: { en: "There is no Deals day right now.", am: "አሁን የቅናሽ ቀን የለም።" },
+  openDeals: { en: "See it in Telegram", am: "በቴሌግራም ይመልከቱ" },
+  wholesale: { en: "Price for more", am: "ለብዙ ዋጋ" },
   tagline: {
     en: "Shops in Telegram. Order in a few taps, pay when it arrives.",
     am: "ሱቆች በቴሌግራም። በጥቂት ንክኪዎች ይዘዙ፣ ሲደርስ ይክፈሉ።",
@@ -636,6 +643,8 @@ footer.fx{background:#000;color:#fff;overflow:hidden;margin-top:0}
 `;
 
 export interface Page {
+  /** Made for one visitor: never kept for the next one. */
+  personal?: boolean;
   status: number;
   html: string;
   noindex: boolean;
@@ -657,7 +666,7 @@ interface LayoutInput {
   /** The body brings its own widths (the home page's full-width bands). */
   full?: boolean;
   /** Which of the menu's pages this is. */
-  on?: ListKind;
+  on?: ListKind | "deals";
   /** An extra class on the page, for its own styles. */
   cls?: string;
   /** What the search box at the top already says. */
@@ -667,13 +676,14 @@ interface LayoutInput {
 export type ListKind = "products" | "shops";
 
 /** Products, Shops, Open your shop, and a button that opens the app; on a phone the first three fold into a menu. */
-function siteMenu(ctx: PageCtx, on?: ListKind) {
+function siteMenu(ctx: PageCtx, on?: ListKind | "deals") {
   const hl = ctx.hl;
   const link = (path: string, text: string, cls: string, here: boolean) =>
     `<a class="${cls}${here ? " on" : ""}"${here ? ' aria-current="page"' : ""} href="${e(pageUrl(ctx, path, hl))}">${e(text)}</a>`;
   const main = (cls: string) =>
     link("/products", W.products[hl], cls, on === "products") +
     link("/shops", W.shops[hl], cls, on === "shops") +
+    (ctx.deals ? link("/deals", W.deals[hl], cls, on === "deals") : "") +
     link("/apply", W.openYourShop[hl], cls, false);
   return `<nav class="main" aria-label="${e(W.menu[hl])}">${main("l")}<a class="pill" href="${e(telegramLink(ctx.bot, ""))}">${e(W.openNow[hl])}</a>
 <details class="mb"><summary aria-label="${e(W.menu[hl])}"><i></i><i></i><i></i></summary><div class="sheet">${main("w")}${link("/about", W.faq[hl], "w", false)}
@@ -896,6 +906,8 @@ export const itemCard = (ctx: PageCtx, shopCode: string, i: ItemCardData, by?: s
   `<a class="card"${ad ? ' rel="sponsored"' : ""} href="${e(pageUrl(ctx, `/${shopCode}/${i.publicId}`, ctx.hl))}"><div class="ph">${
     i.photo ? `<img src="${e(i.photo)}" alt="${e(i.name)}" loading="lazy">` : ""
   }${ad ? `<span class="adtag">${e(W.ad[ctx.hl])}</span>` : ""}</div><div class="nm">${e(i.name)}</div><div>${cardPrice(i, ctx.hl)}</div>${
+    i.atLeast ? `<div class="by">${e(pieces(i.atLeast, ctx.hl))}</div>` : ""
+  }${
     by ? `<div class="by">${e(by)}</div>` : i.meta ? `<div class="by">${e(i.meta)}</div>` : ""
   }${i.inStock ? "" : `<div class="out">${e(W.soldOut[ctx.hl])}</div>`}</a>`;
 
@@ -1312,6 +1324,8 @@ export interface ItemCardData {
   salePct: number | null;
   inStock: boolean;
   meta: string | null;
+  /** Sold from this many pieces only; the price is the one for that many. */
+  atLeast?: number | null;
 }
 
 const shopTitleName = (s: { name: string; area: string | null; city: string | null }) =>
@@ -1340,6 +1354,8 @@ const priceLine = (
   `<span class="price">${e(priceText(i.priceFrom, i.priceTo, i.priceUnit, hl))}</span>${
     i.wasFrom && i.wasFrom > i.priceFrom ? ` <span class="was">${e(money(i.wasFrom, hl))}</span>` : ""
   }${i.salePct ? ` <span class="off">−${i.salePct}%</span>` : ""}`;
+
+const pieces = (n: number, hl: Hl) => (hl === "am" ? `ከ${n} ፍሬ ጀምሮ` : `from ${n} pieces`);
 
 /** On a small card: the price, then the old price and percent on their own line. */
 const cardPrice = (i: ItemCardData, hl: Hl) =>
@@ -1426,6 +1442,74 @@ ${more ? `<p style="margin-top:18px"><a href="${e(telegramLink(ctx.bot, s.code))
   });
 }
 
+/** "Until Tue 6 Jan, 20:00": a clock time, because this page is kept for a minute or two. */
+const until = (at: string, hl: Hl) => {
+  const t = momentBoth(new Date(at));
+  return hl === "am" ? `እስከ ${t.am}` : `Until ${t.en}`;
+};
+
+export interface DealsPageData {
+  day: { nameEn: string; nameAm: string; startsAt: string; endsAt: string; running: boolean } | null;
+  items: HomeItemData[];
+}
+
+/** The Deals day that runs now, or the one that comes within a week. */
+export function dealsPage(ctx: PageCtx, d: DealsPageData, image: string): Page {
+  const hl = ctx.hl;
+  const name = d.day ? (hl === "am" ? d.day.nameAm : d.day.nameEn) : W.deals[hl];
+  const starts = d.day ? momentBoth(new Date(d.day.startsAt)) : null;
+  const lede = !d.day
+    ? W.noDeals[hl]
+    : d.day.running
+      ? until(d.day.endsAt, hl)
+      : hl === "am"
+        ? `${starts!.am} ይጀምራል`
+        : `Starts ${starts!.en}`;
+  const body = `
+<h1 class="disp long">${e(name)}${hl === "am" ? "።" : "."}</h1>
+<p class="lede">${e(lede)}</p>
+${d.items.length ? `<div class="grid">${d.items.map((i) => itemCard(ctx, i.shop.code, i, i.shop.name)).join("")}</div>` : ""}
+<div class="btns">${button(telegramLink(ctx.bot, d.day ? "deals" : ""), d.day ? W.openDeals[hl] : W.openTelegram[hl])}</div>`;
+  return layout({
+    ctx,
+    path: "/deals",
+    on: "deals",
+    cls: "lp",
+    title: `${name} | ${siteName(hl)}`,
+    description: clip(
+      hl === "am"
+        ? `${name}፦ ${lede}። ከኢትዮጵያ ሱቆች ዝቅተኛ ዋጋ በየኔ ስቶር።`
+        : `${name}: ${lede}. Lower prices from shops in Ethiopia on Yene Store.`,
+      158,
+    ),
+    image,
+    // Without a day there is nothing here to find.
+    noindex: !d.day,
+    data: d.items.length
+      ? [
+          {
+            "@context": "https://schema.org",
+            "@type": "CollectionPage",
+            name,
+            url: pageUrl(ctx, "/deals", hl),
+            inLanguage: hl,
+            isPartOf: { "@id": `${ctx.base}/#website` },
+            mainEntity: {
+              "@type": "ItemList",
+              itemListElement: d.items.map((x, n) => ({
+                "@type": "ListItem",
+                position: n + 1,
+                name: x.name,
+                url: pageUrl(ctx, `/${x.shop.code}/${x.publicId}`, hl),
+              })),
+            },
+          },
+        ]
+      : [],
+    body,
+  });
+}
+
 export interface ItemPageData {
   publicId: string;
   name: string;
@@ -1435,6 +1519,12 @@ export interface ItemPageData {
   low: number;
   high: number;
   was: number | null;
+  /** The price is a Deals day's, until then. */
+  dealEndsAt: string | null;
+  /** What each piece costs from so many on. */
+  steps: { qty: number; priceSantim: number }[];
+  /** Sold from this many pieces only. */
+  atLeast: number | null;
   inStock: boolean;
   choices: { name: string; values: string[] }[];
   facts: { label: string; labelAm: string; value: string }[];
@@ -1479,9 +1569,15 @@ ${crumbs(ctx, [
 <div>
 <h1>${e(i.name)}</h1>
 <p class="big">${priceLine({ priceFrom: i.low, priceTo: i.high, priceUnit: i.priceUnit, wasFrom: i.was, salePct }, hl)}</p>
+${i.dealEndsAt ? `<p class="off">${e(until(i.dealEndsAt, hl))}</p>` : ""}${i.atLeast ? `<p class="muted">${e(pieces(i.atLeast, hl))}</p>` : ""}
 <p class="${i.inStock ? "muted" : "out"}">${e(i.inStock ? W.inStock[hl] : W.soldOut[hl])}</p>
 <div class="btns">${button(telegramLink(ctx.bot, startapp), s.mode === "ask" ? W.askTelegram[hl] : W.orderTelegram[hl])}</div><p class="get"><a href="${e(GET_TELEGRAM)}">${e(W.getApp[ctx.hl])}</a></p>
 ${s.mode === "order" ? `<p class="muted small">${e(W.payOnDelivery[hl])}</p>` : ""}
+${
+  i.steps.length
+    ? `<h2>${e(W.wholesale[hl])}</h2><dl>${i.steps.map((x) => `<dt>${e(pieces(x.qty, hl))}</dt><dd>${e(priceText(x.priceSantim, i.low === i.high ? x.priceSantim : x.priceSantim + 1, "item", hl))}</dd>`).join("")}</dl>`
+    : ""
+}
 ${
   i.choices.length
     ? `<h2>${e(W.choices[hl])}</h2><dl>${i.choices.map((c) => `<dt>${e(c.name)}</dt><dd>${e(c.values.join(" · "))}</dd>`).join("")}</dl>`
@@ -1506,6 +1602,12 @@ ${i.description?.trim() ? `<h2>${e(W.description[hl])}</h2><p class="desc">${e(i
   const availability = i.inStock ? "https://schema.org/InStock" : "https://schema.org/OutOfStock";
   const unitCode = i.priceUnit === "day" ? "DAY" : i.priceUnit === "month" ? "MON" : null;
   const seller = { "@type": "Organization", name: s.name, url: pageUrl(ctx, shopPath, hl) };
+  const only = {
+    ...(i.dealEndsAt ? { priceValidUntil: i.dealEndsAt } : {}),
+    ...(i.atLeast
+      ? { eligibleQuantity: { "@type": "QuantitativeValue", minValue: i.atLeast, unitCode: "C62" } }
+      : {}),
+  };
   const offers =
     i.low !== i.high
       ? {
@@ -1516,6 +1618,7 @@ ${i.description?.trim() ? `<h2>${e(W.description[hl])}</h2><p class="desc">${e(i
           availability,
           url,
           seller,
+          ...only,
           ...(unitCode
             ? {
                 priceSpecification: {
@@ -1535,6 +1638,7 @@ ${i.description?.trim() ? `<h2>${e(W.description[hl])}</h2><p class="desc">${e(i
           availability,
           url,
           seller,
+          ...only,
           ...(unitCode
             ? {
                 priceSpecification: {
@@ -1684,6 +1788,7 @@ Pages are in English and Amharic (add ?hl=am for Amharic). Shop and item pages l
 - [Home](${base}/): what Yene Store is, how buying works, and shops on Yene Store
 - [Products](${base}/products): every item on sale, newest first, with prices; one page per kind, such as ${base}/products/cars for cars for sale
 - [Shops](${base}/shops): every open shop; one page per kind, such as ${base}/shops/phones
+- [Deals](${base}/deals): lower prices for a set time, when a Deals day runs
 - [About and FAQ](${base}/about): questions buyers and sellers ask
 - [Open a shop](${base}/apply): how a business or home seller opens a shop
 - [Sitemap](${base}/sitemap.xml): every listed open shop and item

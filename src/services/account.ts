@@ -17,6 +17,7 @@
 import { forgetMember, owesGroup } from "./groups";
 import { forgetBidder, owesAuction } from "./auctions";
 import { forgetInBans } from "./bans";
+import { forgetInEarn } from "./earn";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
@@ -27,6 +28,7 @@ import {
   interestEvents,
   interestHides,
   computerLogins,
+  dealReminders,
   itemAlerts,
   jobs,
   orders,
@@ -251,6 +253,8 @@ export async function deleteAccount(userId: number): Promise<void> {
     await forgetInBans(tx, userId);
     await forgetBidder(tx, userId);
     await forgetMember(tx, userId);
+    await tx.delete(dealReminders).where(eq(dealReminders.userId, userId));
+    await forgetInEarn(tx, userId);
 
     const mine = sql`(select id from ${orders} where buyer_id = ${userId})`;
     const joins = sql`(select id from shop_invites where used_by = ${userId})`;

@@ -17,7 +17,16 @@ const DECIDED: Record<string, string> = {
   "bids.user_id": "taken out of running auctions; afterwards the name reads Deleted user",
   "cheat_flags.user_id": "a record of the team",
   "cheat_flags.decided_by": "a record of staff",
+  "deal_days.created_by": "a record of staff",
+  "deal_items.decided_by": "a record of staff",
+  "deal_items.sent_by": "a record of the shop",
   "deal_reminders.user_id": "deleted",
+  "earn_links.user_id": "deleted (forgetInEarn)",
+  "earn_payouts.said_by": "a record of the shop",
+  "earn_payouts.user_id": "the shop's record of what it paid; the name reads Deleted user",
+  "earn_people.user_id": "deleted (forgetInEarn)",
+  "earn_visits.user_id": "deleted (forgetInEarn)",
+  "earnings.user_id": "what is still owed is given up; what was paid stays in the shop's books",
   "group_members.user_id": "leaves open groups; address and phone are cleared when a place is settled",
   "groups.starter_id": "the name reads Deleted user",
   "strikes.user_id": "kept without the phone once it no longer counts (forgetInBans)",
@@ -26,7 +35,7 @@ const DECIDED: Record<string, string> = {
 
 /** Decided before this round, in account.ts. */
 const BEFORE =
-  `ads.created_by ads.decided_by applications.decided_by applications.user_id broadcasts.sent_by buyer_blocks.user_id computer_logins.user_id deal_days.created_by deal_items.decided_by deal_items.sent_by feature_switches.updated_by interest_events.user_id interest_hides.user_id item_alerts.user_id orders.buyer_id payments.decided_by payments.submitted_by platform_invites.created_by platform_invites.used_by platform_settings.updated_by platform_staff.user_id reports.closed_by reports.reporter_id requests.buyer_user_id reviews.buyer_id reviews.hidden_by reviews.replied_by shop_follows.user_id shop_invites.created_by shop_invites.used_by shop_members.user_id shop_posts.author_id verify_requests.decided_by verify_requests.requested_by`.split(
+  `ads.created_by ads.decided_by applications.decided_by applications.user_id broadcasts.sent_by buyer_blocks.user_id computer_logins.user_id feature_switches.updated_by interest_events.user_id interest_hides.user_id item_alerts.user_id orders.buyer_id payments.decided_by payments.submitted_by platform_invites.created_by platform_invites.used_by platform_settings.updated_by platform_staff.user_id reports.closed_by reports.reporter_id requests.buyer_user_id reviews.buyer_id reviews.hidden_by reviews.replied_by shop_follows.user_id shop_invites.created_by shop_invites.used_by shop_members.user_id shop_posts.author_id verify_requests.decided_by verify_requests.requested_by`.split(
     /\s+/,
   );
 

@@ -31,6 +31,8 @@ import { both } from "../lib/say";
 import { dropShopChannels } from "./channels";
 import { lockAdsView } from "./ads";
 import { changeStatus } from "./orders";
+import { leaveDeals } from "./deals";
+import { shopLeavesEarn } from "./earn";
 import { refuseOwnShop } from "./own-shop";
 import { ADS_HIDDEN_KEY } from "./switches";
 import { queueMessage } from "./queue";
@@ -232,6 +234,8 @@ export async function deleteShop(id: number, actorId: number, confirmName: strin
         )
         .for("update");
       const refunds = await waitingToRefund(tx, waiting, actorId, reason);
+      await leaveDeals(tx, shop.id, actorId, reason);
+      await shopLeavesEarn(tx, shop.id);
 
       // 3. Things still waiting on the shop are closed.
       await tx
@@ -386,6 +390,7 @@ export async function platformDeleteProduct(id: number, publicId: string, actorI
               .where(and(inArray(payments.adId, adsEnded.refused), eq(payments.status, "waiting")))
               .for("update");
       const refunds = await waitingToRefund(tx, waiting, actorId, reason);
+      await leaveDeals(tx, shop.id, actorId, reason, p.id);
       await tx
         .update(requests)
         .set({ status: "handled", handledAt: sql`now()`, handledBy: actorId })

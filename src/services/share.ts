@@ -18,13 +18,15 @@ import { formatEtb } from "../lib/money";
 import { rateLimit } from "../lib/rate-limit";
 import { etbAm, momentBoth } from "../lib/say";
 import { YENE_CARD_JPEG } from "../lib/share-card";
-import { auctionLink, groupLink, homeLink, productLink, shopLink } from "../lib/start-param";
+import { auctionLink, groupLink, homeLink, productLink, sharedLink, shopLink } from "../lib/start-param";
+import { pricedNow } from "./prices";
 import { readPublicImage } from "./storage";
 
 export type ShareTarget =
   | { kind: "market" }
   | { kind: "shop"; code: string }
-  | { kind: "product"; code: string; productId: string }
+  // sharer: whose link it is, with Share and earn (services/earn.ts).
+  | { kind: "product"; code: string; productId: string; sharer?: string }
   /** People buying an item together, and an auction (2 Jan 2027). */
   | { kind: "group"; id: string }
   | { kind: "auction"; id: string };
@@ -62,7 +64,10 @@ async function liveProduct(shopId: number, publicId: string) {
     .where(and(eq(variants.shopId, shopId), eq(variants.productId, p.id), eq(variants.active, true)));
   // Like the item page: an item with no version on sale isn't shown, so it gets no card.
   if (range?.low == null) return null;
-  return { ...p, low: range.low, high: range.high };
+  const [now] = await pricedNow([
+    { id: p.id, priceFrom: range.low, priceTo: range.high ?? range.low, wasFrom: null, salePct: null },
+  ]);
+  return { ...p, low: now!.priceFrom, high: now!.priceTo };
 }
 
 async function firstPhoto(shopId: number, productId: number) {
@@ -196,11 +201,12 @@ export async function shareResult(target: ShareTarget, lang: Lang): Promise<Inli
         ? formatEtb(p.low)
         : "";
   const photo = await firstPhoto(shop.id, p.id);
+  const link = productLink(bot, shop.code, p.publicId);
   return card(
     shareImageUrl("p", p.publicId, photo ?? shop.logo),
     [p.name, [price, shop.name].filter(Boolean).join(" · ")].join("\n"),
     WORDS.open[lang],
-    productLink(bot, shop.code, p.publicId),
+    target.sharer ? sharedLink(link, target.sharer) : link,
   );
 }
 

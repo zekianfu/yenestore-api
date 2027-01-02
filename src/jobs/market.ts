@@ -8,6 +8,8 @@ import { auctionSweep, cleanAuctions } from "../services/auctions";
 import { applyBans, cleanBans } from "../services/bans";
 import { auctionPostTurn } from "../services/channels";
 import { groupSweep } from "../services/groups";
+import { cleanDeals, tellStarted } from "../services/deals";
+import { cleanEarn, earnSweep } from "../services/earn";
 
 type Step = { name: string; run: (stop: () => boolean) => Promise<unknown> };
 
@@ -16,6 +18,8 @@ const STEPS: Step[] = [
   { name: "auctions", run: () => auctionSweep() },
   { name: "auction posts", run: () => auctionPostTurn() },
   { name: "groups", run: () => groupSweep() },
+  { name: "deals", run: () => tellStarted() },
+  { name: "earn", run: () => earnSweep() },
 ];
 
 export async function marketSweep(stop: () => boolean = () => false): Promise<void> {
@@ -33,4 +37,6 @@ export async function marketSweep(stop: () => boolean = () => false): Promise<vo
 export async function cleanMarket(): Promise<void> {
   await cleanBans();
   await cleanAuctions();
+  await cleanDeals();
+  await cleanEarn();
 }

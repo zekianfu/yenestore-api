@@ -57,8 +57,8 @@ type JobRow = typeof jobs.$inferSelect;
 const isBroadcast = (key: string | null | undefined) => !!key && key.startsWith("bc");
 /** At most this many messages-to-all-shops go in one batch, so a batch stays short. */
 const BROADCAST_PER_BATCH = 5;
-/** Messages to a shop's followers carry a key "f<shop>:<user>:<day>"; they have their own lane. */
-const isFollow = (key: string | null | undefined) => !!key && /^f[0-9]+:/.test(key);
+/** Messages to a shop's followers ("f<shop>:<user>:<day>") and to many people ("many:…") have their own lane. */
+const isFollow = (key: string | null | undefined) => !!key && /^(f[0-9]+|many):/.test(key);
 /** At most this many follower messages go in one batch, after every order alert waiting. */
 const FOLLOW_PER_BATCH = 20;
 
@@ -80,7 +80,7 @@ async function claimOutbox(limit: number): Promise<OutboxRow[]> {
   const rows = await db.execute<Record<string, unknown>>(sql`
     with normal as (
       select id from ${outbox} where ${due}
-        and (dedupe_key is null or (dedupe_key not like 'bc%' and dedupe_key !~ '^f[0-9]+:' and dedupe_key not like 'chan:%'))
+        and (dedupe_key is null or (dedupe_key not like 'bc%' and dedupe_key !~ '^(f[0-9]+|many):' and dedupe_key not like 'chan:%'))
       order by id limit ${limit} for update skip locked
     ),
     mass as (
@@ -92,7 +92,7 @@ async function claimOutbox(limit: number): Promise<OutboxRow[]> {
       order by id limit ${CHANNEL_PER_BATCH} for update skip locked
     ),
     followers as (
-      select id from ${outbox} where ${due} and dedupe_key ~ '^f[0-9]+:'
+      select id from ${outbox} where ${due} and dedupe_key ~ '^(f[0-9]+|many):'
       order by id limit ${FOLLOW_PER_BATCH} for update skip locked
     )
     update ${outbox} set locked_until = now() + make_interval(secs => ${LEASE_SECONDS}), attempts = attempts + 1
@@ -474,7 +474,7 @@ export async function watchBacklog(): Promise<{ messages: number; jobs: number }
   const [r] = await db.execute<{ messages: number; jobs: number }>(sql`
     select
       (select count(*) from outbox where status = 'pending' and next_attempt_at < now() - interval '10 minutes'
-        and (dedupe_key is null or dedupe_key !~ '^f[0-9]+:'))::int as messages,
+        and (dedupe_key is null or dedupe_key !~ '^(f[0-9]+|many):'))::int as messages,
       (select count(*) from jobs where status = 'pending' and run_at < now() - interval '10 minutes')::int as jobs`);
   const late = { messages: Number(r?.messages ?? 0), jobs: Number(r?.jobs ?? 0) };
   if (late.messages >= BACKLOG_ALERT || late.jobs >= BACKLOG_ALERT)

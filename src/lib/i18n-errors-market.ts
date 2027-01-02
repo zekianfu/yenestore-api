@@ -66,4 +66,72 @@ export const MARKET_AM: Record<string, string> = {
     "በጨረታዎ ላይ ሰዎች ዋጋ እየሰጡ ነው። እስኪያበቃ ይጠብቁ ወይም መጀመሪያ ያቁሙት።",
   "People are waiting in a group to buy together. Wait until it ends, or stop it first.":
     "ሰዎች አብረው ለመግዛት በቡድን እየጠበቁ ነው። እስኪያበቃ ይጠብቁ ወይም መጀመሪያ ያቁሙት።",
+  // Wholesale prices
+  "Wholesale prices come with a bigger plan.": "የጅምላ ዋጋ ከትልቅ ጥቅል ጋር ይመጣል።",
+  "At most 4 steps.": "ቢበዛ 4 ደረጃዎች።",
+  "The price of this item changed. Check the steps and save again.":
+    "የዚህ ዕቃ ዋጋ ተቀይሯል። ደረጃዎቹን አይተው እንደገና ያስቀምጡ።",
+  "A step can start at 1,000 pieces at most.": "አንድ ደረጃ ቢበዛ ከ1,000 ፍሬ ሊጀምር ይችላል።",
+  "A bigger number must always have a lower price.": "ብዛቱ ሲጨምር ዋጋው ሁልጊዜ መቀነስ አለበት።",
+  "The price must stay above 0 for every version.": "ዋጋው ለሁሉም ዓይነት ከ0 በላይ መሆን አለበት።",
+  "The first step starts at 2 pieces or more.": "የመጀመሪያው ደረጃ ከ2 ፍሬ ወይም ከዚያ በላይ ይጀምራል።",
+  "Each step needs a bigger number than the one before.": "እያንዳንዱ ደረጃ ከቀድሞው የሚበልጥ ብዛት ይፈልጋል።",
+  // Deals day, and Share and earn
+  'This Deals day is over. Reject this payment with "Money received, send it back" on.':
+    "ይህ የቅናሽ ቀን አልቋል። «ገንዘቡ ደርሷል፣ ይመለስ»ን አብርተው ይህን ክፍያ አይቀበሉ።",
+  "This Deals day wasn't found.": "ይህ የቅናሽ ቀን አልተገኘም።",
+  "This Deals day is over.": "ይህ የቅናሽ ቀን አልቋል።",
+  "Another Deals day runs at that time.": "በዚያ ሰዓት ሌላ የቅናሽ ቀን አለ።",
+  "This item wasn't found.": "ይህ ዕቃ አልተገኘም።",
+  "The shop lowered its normal price since, so the discount is too small now. Decline it and say so.":
+    "ሱቁ ከዚያ በኋላ መደበኛ ዋጋውን ቀንሷል፤ ስለዚህ ቅናሹ አሁን በጣም ትንሽ ነው። አይቀበሉት፣ ምክንያቱንም ይጻፉ።",
+  "Deals day comes with a bigger plan.": "የቅናሽ ቀን ከከፍተኛ ዕቅድ ጋር ይመጣል።",
+  "Your shop must be open to buyers to take part.": "ለመሳተፍ ሱቅዎ ለገዢዎች ክፍት መሆን አለበት።",
+  "Choose items buyers can see.": "ገዢዎች የሚያዩዋቸውን ዕቃዎች ይምረጡ።",
+  "The price can't change while the day is running.": "ቀኑ እየሄደ ሳለ ዋጋው ሊቀየር አይችልም።",
+  "This item isn't in the Deals day any more.": "ይህ ዕቃ ከእንግዲህ በቅናሽ ቀኑ ውስጥ የለም።",
+  "The day has started, so the item stays until it ends.": "ቀኑ ተጀምሯል፤ ስለዚህ ዕቃው እስኪያልቅ ድረስ ይቆያል።",
+  "This item already has a top place.": "ይህ ዕቃ አስቀድሞ የላይ ቦታ አለው።",
+  "All top places are taken.": "ሁሉም የላይ ቦታዎች ተይዘዋል።",
+  "This Deals day has already started.": "ይህ የቅናሽ ቀን አስቀድሞ ተጀምሯል።",
+  "Share and earn comes with a bigger plan.": "አጋርተው ያግኙ ከከፍተኛ ዕቅድ ጋር ይመጣል።",
+  "This person wasn't found.": "ይህ ሰው አልተገኘም።",
+  "Nothing is owed to this person now.": "ለዚህ ሰው አሁን የሚከፈል ነገር የለም።",
+  "The amount changed since you opened this page. Check it again.":
+    "ይህን ገጽ ከከፈቱ በኋላ መጠኑ ተቀይሯል። እንደገና ይመልከቱት።",
+  "Sharing this item doesn't earn anything now.": "ይህን ዕቃ ማጋራት አሁን ምንም አያስገኝም።",
+  "Share your phone number first.": "መጀመሪያ ስልክ ቁጥርዎን ያጋሩ።",
+  "People of a shop don't earn from sharing its items.": "የሱቁ ሰዎች የራሱን ዕቃዎች በማጋራት አያገኙም።",
+  "You already answered this.": "ለዚህ አስቀድመው መልስ ሰጥተዋል።",
+  "This item has a paid top place on Deals day. Take it out of the day first.":
+    "ይህ ዕቃ በቅናሽ ቀን የተከፈለበት የላይ ቦታ አለው። መጀመሪያ ከቀኑ ያውጡት።",
+  "Write a name of 2 to 40 letters.": "ከ2 እስከ 40 ፊደላት ያለው ስም ይጻፉ።",
+  "Choose when it starts.": "የሚጀምርበትን ይምረጡ።",
+  "Choose a start from now on.": "ከአሁን በኋላ የሆነ መጀመሪያ ይምረጡ።",
+  "Choose an end that is still ahead.": "ገና ያልደረሰ መጨረሻ ይምረጡ።",
+  "It must end 1 hour to 14 days after it starts.": "ከጀመረ ከ1 ሰዓት እስከ 14 ቀናት ውስጥ ማለቅ አለበት።",
+  "Use a number from 5 to 90.": "ከ5 እስከ 90 ያለ ቁጥር ይጠቀሙ።",
+  "Use a number from 1 to 100.": "ከ1 እስከ 100 ያለ ቁጥር ይጠቀሙ።",
+  "Use a number from 0 to 20.": "ከ0 እስከ 20 ያለ ቁጥር ይጠቀሙ።",
+  "Use a number from 1 to 50.": "ከ1 እስከ 50 ያለ ቁጥር ይጠቀሙ።",
+  "The start can't change any more: shops have sent items.": "መጀመሪያው ከእንግዲህ ሊቀየር አይችልም፦ ሱቆች ዕቃዎችን ልከዋል።",
+  "Shops have sent items, so the smallest discount can only go down.":
+    "ሱቆች ዕቃዎችን ልከዋል፤ ስለዚህ ትንሹ ቅናሽ ሊቀንስ ብቻ ነው የሚችለው።",
+  "More top places than that are already taken.": "ከዚያ በላይ የላይ ቦታዎች አስቀድመው ተይዘዋል።",
+  "Write a short reason for the shops.": "ለሱቆቹ አጭር ምክንያት ይጻፉ።",
+  "Write a short reason for the shop.": "ለሱቁ አጭር ምክንያት ይጻፉ።",
+  "Choose at least one item.": "ቢያንስ አንድ ዕቃ ይምረጡ።",
+  "Write a phone number like 0911 234 567.": "እንደ 0911 234 567 ያለ ስልክ ቁጥር ይጻፉ።",
+  "Write the Telebirr number the shop pays to.": "ሱቁ የሚከፍልበትን የTelebirr ቁጥር ይጻፉ።",
 };
+
+/** Sentences with a number in them (joined to AM_PATTERNS in i18n-errors.ts). */
+export const MARKET_PATTERNS: Array<[RegExp, string]> = [
+  [/^The shop sells this from (\d+) pieces\.$/, "ሱቁ ይህን የሚሸጠው ከ$1 ፍሬ ጀምሮ ነው።"],
+  [/^At most (\d+) items from one shop\.$/, "ከአንድ ሱቅ ቢበዛ $1 ዕቃዎች።"],
+  [/^Give a price for every version of (.+)\.$/, "ለእያንዳንዱ የ$1 ዓይነት ዋጋ ይስጡ።"],
+  [
+    /^(.+) must be (ETB [\d,.]+) or less: at least (\d+)% below its lowest price of the last 30 days, (ETB [\d,.]+)\.$/,
+    "$1 $2 ወይም ያነሰ መሆን አለበት፦ ካለፉት 30 ቀናት ዝቅተኛ ዋጋው ($4) ቢያንስ በ$3% ያነሰ።",
+  ],
+];

@@ -24,6 +24,7 @@ import { keepOrderCosts, moneySettings } from "./money";
 import { deliveryFee } from "./manage-delivery";
 import { postBehindOrder } from "./channels";
 import { addStrike } from "./bans";
+import { noteEarnings } from "./earn";
 import { useDiscount } from "./discounts";
 import { priceLines } from "./prices";
 import { handOver } from "./set-aside";
@@ -257,6 +258,7 @@ export async function placeOrder(
           priceSantim: variants.priceSantim,
           options: variants.options,
           active: variants.active,
+          productId: products.id,
           productName: products.name,
           productStatus: products.status,
           deletedAt: products.deletedAt,
@@ -509,6 +511,20 @@ export async function placeOrder(
           lineTotalSantim: l.unitPriceSantim * l.qty,
         })),
       );
+      // Share and earn: who shared what is bought here, and what they earn (services/earn.ts).
+      if (!special)
+        await noteEarnings(tx, {
+          shopId,
+          orderId: order!.id,
+          buyer: { id: buyer.id, phone },
+          address: order!.address,
+          lines: lines.map((l) => ({
+            productId: byId.get(l.variantId)!.productId,
+            paidSantim: l.unitPriceSantim * l.qty,
+            withCode: l.priceKind === null,
+          })),
+          discountSantim: order!.discountSantim,
+        });
       await tx.insert(orderEvents).values({
         shopId,
         orderId: order!.id,

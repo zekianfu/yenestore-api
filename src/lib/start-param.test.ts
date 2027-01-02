@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { homeLink, isValidShopCode, parseStartParam } from "./start-param";
+import { homeLink, isValidShopCode, parseStartParam, productLink, sharedLink } from "./start-param";
 
 describe("Yene Store's own link", () => {
   it("is Telegram's main Mini App link, and opening it lands on the marketplace home", () => {
@@ -25,6 +25,23 @@ describe("parseStartParam", () => {
       code: "bole",
       orderId: "AbCdEfGh23",
     });
+    expect(parseStartParam("bole_pAbC234_eabcd2345")).toEqual({
+      kind: "product",
+      code: "bole",
+      productId: "AbC234",
+      sharer: "abcd2345",
+    });
+    expect(sharedLink(productLink("y", "bole", "AbC234"), "abcd2345")).toBe(
+      "https://t.me/y?startapp=bole_pAbC234_eabcd2345",
+    );
+    expect(parseStartParam("deals")).toEqual({ kind: "deals" });
+    expect(parseStartParam("earnings")).toEqual({ kind: "earnings" });
+    expect(parseStartParam("manage_bole_deals")).toMatchObject({ kind: "manage", page: "deals" });
+    expect(parseStartParam("manage_bole_earn")).toMatchObject({ kind: "manage", page: "earn" });
+    expect(parseStartParam("admin_d12")).toEqual({ kind: "admin", dealId: 12 });
+    for (const bad of ["bole_pAbC234_e", "bole_pAbC234_eabc", "admin_d0", "deals_1"])
+      expect(parseStartParam(bad), bad).toEqual({ kind: "unknown" });
+    expect(isValidShopCode("deals")).toBe(false);
     expect(parseStartParam("manage")).toEqual({ kind: "manage" });
     expect(parseStartParam("manage_bole")).toEqual({ kind: "manage", code: "bole" });
     expect(parseStartParam("manage_bole_o12")).toEqual({ kind: "manage", code: "bole", orderNumber: 12 });
