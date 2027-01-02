@@ -189,6 +189,20 @@ export async function editedPost(m: Arrived): Promise<void> {
           set: { lastAt: sql`clock_timestamp()` },
         })
         .returning({ id: postBatches.id });
+      // The other photos of its album come along.
+      if (had.albumId)
+        await tx
+          .update(postMessages)
+          .set({ batchId: batch!.id, read: false, said: false })
+          .where(
+            and(
+              eq(postMessages.chatId, had.chatId),
+              eq(postMessages.albumId, had.albumId),
+              eq(postMessages.read, true),
+              eq(postMessages.ours, false),
+              isNull(postMessages.itemId),
+            ),
+          );
       await tx
         .update(postMessages)
         .set({

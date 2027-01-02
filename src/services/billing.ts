@@ -975,8 +975,9 @@ export async function markNotReceived(id: number, staffId: number, note: string)
         select 1 from deal_items di join deal_days dd on dd.id = di.deal_id
         where di.id = ${p.dealItemId} and (dd.cancelled_at is not null or di.status in ('declined', 'withdrawn'))
       ) as deleted`);
-    // A hosting fee whose auction was stopped before anyone looked at the money has no decider yet.
-    const unseen = p.kind === "hosting" && p.decidedBy === null;
+    // A fee that goes back before anyone looked at the money has no decider yet: an auction or a used
+    // thing that couldn't start.
+    const unseen = (p.kind === "hosting" || p.kind === "thing") && p.decidedBy === null;
     if (!gone?.deleted && !unseen)
       throw new ApiError(
         409,

@@ -21,7 +21,7 @@ import { bucket, clearBucket, put, removed } from "../test/bucket";
 import { bearer, makeShop, makeUser, resetDb } from "../test/fixtures";
 import { deleteAccount } from "./account";
 import { addBan, liftBan } from "./bans";
-import { confirmPayment, rejectPayment } from "./billing";
+import { confirmPayment, markNotReceived, rejectPayment } from "./billing";
 import { cleanIds, decideId, idOf, sendId } from "./id-check";
 import { shareImage, shareResult } from "./share";
 import { clearSwitchCache, setSwitch } from "./switches";
@@ -480,14 +480,21 @@ describe("one more, for a fee", () => {
     const p = await back("Send a photo of your ID first.");
     const [kept] = await db.select().from(things).where(eq(things.id, p.thingId!));
     expect(kept).toMatchObject({ status: "declined", extra: false, ok: false });
-    // The same form sent again changes nothing.
-    expect(await createThing(seller, form)).toBe(kept!.publicId);
+    // The same form sent again changes nothing, and doesn't say it went well.
+    await expect(createThing(seller, form)).rejects.toMatchObject(lost);
+    // The money never came: closed without saying it was sent back.
+    await markNotReceived(p.id, admin.id, "No such number");
+    expect(await messages(seller)).toContain("the money didn't reach Yene Store");
     expect((await row(id)).status).toBe("unpaid");
     await db.update(idChecks).set({ status: "approved" });
     await setSellSettings(admin.id, { free: 9, feeSantim: 5_000 });
     expect(await renewThing(seller, id, await fee(5_000, "TX1003"))).toEqual({ status: "waiting" });
     expect(await messages(seller)).toContain("costs nothing. We will send your fee back.");
-    expect(await db.select().from(payments).where(eq(payments.status, "to_refund"))).toHaveLength(3);
+    expect(await db.select().from(payments).where(eq(payments.status, "to_refund"))).toHaveLength(2);
+    // Not without end: as many a day as new things.
+    for (let i = 0; i < 25; i++)
+      await renewThing(seller, id, await fee(5_000, `TX2${String(i).padStart(3, "0")}`)).catch(() => {});
+    expect((await db.select().from(payments)).length).toBeLessThan(25);
   });
 
   it("a no with the money back, and paying again after the 30 days", async () => {

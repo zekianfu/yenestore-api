@@ -346,6 +346,22 @@ describe("the shops' photos", () => {
     expect(await db.select().from(productLooks)).toHaveLength(3);
   });
 
+  it("are searched although two can never be read", async () => {
+    await setSwitch(admin.id, "photo_search", true, null);
+    await sweep();
+    const [good] = await db.select({ url: productPhotos.url }).from(productPhotos);
+    const round = () =>
+      photoSweep(
+        () => false,
+        async (key) => {
+          if (key !== good!.url) throw new Error("storage");
+          return Buffer.from(key);
+        },
+      );
+    for (let i = 0; i < 4; i++) await round();
+    expect((await call(buyer, "/find/photo")).body).toMatchObject({ on: true });
+  });
+
   it("are told again to a model that started anew", async () => {
     await on();
     expect(model.has.size).toBe(3);

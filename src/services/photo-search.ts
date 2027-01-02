@@ -241,6 +241,7 @@ export async function photoSweep(
   let done = 0;
   let inARow = 0;
   let missed = false;
+  let stuck = 0;
   const some = await unread();
   for (const p of some) {
     if (stop()) break;
@@ -253,9 +254,13 @@ export async function photoSweep(
       const times = (failed.get(p.photo) ?? 0) + 1;
       failed.set(p.photo, times);
       log.warn("photo of a shop not read", { times, err });
-      if (times >= MAX_FAILS && (done > 0 || some.length === 1)) await keep(p, null);
-      else if (++inARow >= MAX_FAILS) break;
-      else missed = true;
+      if (times >= MAX_FAILS) {
+        stuck++;
+        if (done > 0 || some.length === 1) await keep(p, null);
+        continue;
+      }
+      missed = true;
+      if (++inARow >= MAX_FAILS) break;
       continue;
     }
     inARow = 0;
@@ -266,7 +271,7 @@ export async function photoSweep(
     await keep(p, numbers);
     done++;
   }
-  if (done === 0 && some.length > 0) return 0;
+  if (done === 0 && stuck < some.length) return 0;
   if ((done === 0 || (await tellNews(stop))) && some.length < PER_ROUND && !missed) knows = modelLife();
   return done;
 }

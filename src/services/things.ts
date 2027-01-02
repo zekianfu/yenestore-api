@@ -305,7 +305,8 @@ const LOST_FEE =
 const cantGoOn = (err: ApiError) =>
   [403, 409, 503].includes(err.status) &&
   err.fields?.amount !== "Changed" &&
-  err.fields?.payment !== "Waiting";
+  err.fields?.payment !== "Waiting" &&
+  err.fields?.fee !== "Back";
 
 /**
  * The fee was sent, and meanwhile the thing can't go on sale: the ID was refused, the person was
@@ -422,9 +423,11 @@ export async function createThing(user: User, raw: ThingInput & { clientKey: str
   if (!raw.fee) await requireOn("sell_one");
   const sameForm = async (conn: Conn) => {
     const [had] = await conn
-      .select({ publicId: things.publicId })
+      .select({ publicId: things.publicId, status: things.status })
       .from(things)
       .where(and(eq(things.sellerId, user.id), eq(things.clientKey, raw.clientKey)));
+    // Kept only for the fee that goes back (keepFee): sent again, it gets the same answer.
+    if (raw.fee && had?.status === "declined") throw new ApiError(409, "conflict", LOST_FEE, { fee: "Back" });
     return had?.publicId;
   };
   const had = await sameForm(db);
@@ -586,6 +589,7 @@ export async function renewThing(user: User, publicId: string, fee?: FeeInput) {
   mustHavePhone(user);
   if (!fee) await requireOn("sell_one");
   await checkReceipt(user.id, fee);
+  if (fee) await sendLimit(user.id);
   return db
     .transaction(async (tx) => {
       if (fee) await requireOn("sell_one", tx);

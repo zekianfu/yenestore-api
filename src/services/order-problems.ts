@@ -25,6 +25,7 @@ import {
 import { inShop, trustedShopId, type ShopId } from "../db/scope";
 import { env } from "../env";
 import { isUniqueViolation } from "../lib/db-errors";
+import { ANSWER_DAYS } from "../lib/answer-days";
 import { ApiError } from "../lib/errors";
 import { both, type Both } from "../lib/say";
 import { adminProblemLink, manageProblemsLink, orderLink } from "../lib/start-param";
@@ -41,8 +42,6 @@ import type { User } from "./users";
 export const PROBLEM_DAYS = 7;
 /** Without an answer from the shop, the buyer can ask Yene Store after this long. */
 export const WAIT_HOURS = 24;
-/** An answer the buyer says nothing about counts as agreed after this long. */
-export const ANSWER_DAYS = 7;
 export const MAX_PROBLEM_PHOTOS = 3;
 const PAGE = 30;
 const BOT = env.TELEGRAM_BOT_USERNAME;

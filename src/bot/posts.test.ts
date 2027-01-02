@@ -576,6 +576,18 @@ describe("a connected channel's new posts", () => {
     await edit(5, { caption: "Wool scarf 700 birr" });
     await read();
     expect((await items())[1]).toMatchObject({ name: "Wool scarf", priceSantim: 70_000, status: "waiting" });
+    // An album keeps all its photos.
+    for (const i of [6, 7, 8])
+      await inChannel(i, {
+        photo: photo(`c${i}`),
+        media_group_id: "late",
+        ...(i === 6 ? { caption: "New bags" } : {}),
+      });
+    await read();
+    await edit(6, { media_group_id: "late", caption: "Leather bag 900 birr" });
+    await read();
+    expect((await items())[2]).toMatchObject({ name: "Leather bag", priceSantim: 90_000 });
+    expect((await items())[2]!.photos).toHaveLength(3);
   });
 
   it("keep an album's item when another of its photos gets words", async () => {

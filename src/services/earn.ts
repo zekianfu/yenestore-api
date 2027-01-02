@@ -27,6 +27,7 @@ import {
 } from "../db/schema";
 import { inShop, type ShopId } from "../db/scope";
 import { env, shortLinkBase } from "../env";
+import { ANSWER_DAYS } from "../lib/answer-days";
 import { ApiError } from "../lib/errors";
 import { randomId } from "../lib/ids";
 import { log } from "../lib/logger";
@@ -45,7 +46,6 @@ import {
 } from "./bans";
 import { checkers, ownersOf, planAllows } from "./billing";
 import { kindOf } from "./kinds";
-import { ANSWER_DAYS } from "./order-problems";
 import { queueMessage } from "./queue";
 import { shortName, worksAt } from "./reviews";
 import { prepareShare } from "./share";
