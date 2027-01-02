@@ -4,6 +4,7 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
+  PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
@@ -37,7 +38,13 @@ export type ImageType = keyof typeof IMAGE_TYPES;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export type UploadKind = "product" | "logo" | "post" | "ad" | "page";
 
-const FOLDER: Record<UploadKind, string> = { product: "p", logo: "logo", post: "post", ad: "ad", page: "page" };
+const FOLDER: Record<UploadKind, string> = {
+  product: "p",
+  logo: "logo",
+  post: "post",
+  ad: "ad",
+  page: "page",
+};
 // s/0/ad/… holds Yene Store's own banners (no shop has id 0).
 const KEY_RE = /^s\/(\d{1,9})\/(p|logo|post|ad|page)\/[0-9a-f-]{36}\.(jpg|png|webp)$/;
 
@@ -76,6 +83,21 @@ export async function createUpload(shopId: ShopId, kind: UploadKind, contentType
       ? `${env.S3_UPLOAD_URL}/${env.S3_BUCKET}`
       : env.S3_UPLOAD_URL;
   return { url: uploadUrl, fields, key, publicUrl: mediaUrl(key)! };
+}
+
+/** Saves a photo the server made itself (from a Telegram post), where the shop's own uploads go. */
+export async function savePhoto(shopId: ShopId, webp: Buffer): Promise<string> {
+  const key = `s/${shopId}/${FOLDER.product}/${randomUUID()}.webp`;
+  await requireStorage().send(
+    new PutObjectCommand({
+      Bucket: env.S3_BUCKET!,
+      Key: key,
+      Body: webp,
+      ContentType: "image/webp",
+      CacheControl: "public, max-age=31536000, immutable",
+    }),
+  );
+  return key;
 }
 
 /**

@@ -29,6 +29,7 @@ import { isLockConflict } from "../lib/db-errors";
 import { ApiError } from "../lib/errors";
 import { both } from "../lib/say";
 import { dropShopChannels } from "./channels";
+import { dropShopPosts } from "./posts";
 import { lockAdsView } from "./ads";
 import { changeStatus } from "./orders";
 import { refuseOwnShop } from "./own-shop";
@@ -277,6 +278,7 @@ export async function deleteShop(id: number, actorId: number, confirmName: strin
       await tx.delete(shopFollowState).where(inShop(shopFollowState.shopId, shopId));
       await tx.delete(shopPosts).where(inShop(shopPosts.shopId, shopId));
       await dropShopChannels(tx, shopId);
+      await dropShopPosts(tx, shopId);
       await tx.delete(shopPages).where(eq(shopPages.shopId, shop.id));
       await tx
         .update(discountCodes)

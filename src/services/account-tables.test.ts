@@ -20,6 +20,8 @@ const DECIDED: Record<string, string> = {
   "deal_reminders.user_id": "deleted",
   "group_members.user_id": "leaves open groups; address and phone are cleared when a place is settled",
   "groups.starter_id": "the name reads Deleted user",
+  "post_batches.user_id": "deleted with their messages (forgetPoster)",
+  "post_items.user_id": "cleared; the item is the shop's (forgetPoster)",
   "strikes.user_id": "kept without the phone once it no longer counts (forgetInBans)",
   "strikes.decided_by": "a record of staff",
 };

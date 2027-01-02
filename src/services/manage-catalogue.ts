@@ -157,7 +157,7 @@ function cleanInput(
 async function checkReferences(
   shopId: ShopId,
   input: ProductInput,
-  alreadyAttached: Set<string>,
+  alreadyAttached: ReadonlySet<string>,
   productId: number | null,
 ) {
   if (input.categoryId !== null) {
@@ -223,12 +223,26 @@ export const MAX_PRODUCTS_PER_SHOP = 5000;
 /** Every product row a shop ever made, deleted ones included: stops endless delete-and-add. */
 export const MAX_PRODUCT_ROWS_PER_SHOP = 20_000;
 
-export async function createProduct(shop: Shop, shopId: ShopId, actorId: number, raw: ProductInput) {
+/** For a product made from something the server kept (an item from a post, services/posts.ts). */
+export interface MadeFrom {
+  /** Photos already checked and kept for it, however long ago they came. */
+  known: ReadonlySet<string>;
+  /** Runs inside the save, so both happen or neither. */
+  then: (tx: Tx, productId: number) => Promise<void>;
+}
+
+export async function createProduct(
+  shop: Shop,
+  shopId: ShopId,
+  actorId: number,
+  raw: ProductInput,
+  from?: MadeFrom,
+) {
   await requireOn("products");
   const input = cleanInput(await kindOf(shop.type), raw);
   if (input.variants.some((v) => v.id !== undefined))
     throw invalid("variants", "A new product can't reuse existing combinations.");
-  await checkReferences(shopId, input, new Set(), null);
+  await checkReferences(shopId, input, from?.known ?? new Set(), null);
 
   for (let attempt = 0; ; attempt++) {
     try {
@@ -286,6 +300,7 @@ export async function createProduct(shop: Shop, shopId: ShopId, actorId: number,
         await tx
           .insert(auditLog)
           .values({ shopId, actorUserId: actorId, action: "product.create", target: p!.publicId });
+        await from?.then(tx, p!.id);
         return p!;
       });
       // Buyers find it at once, not after the search's next round.

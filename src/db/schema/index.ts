@@ -1368,6 +1368,12 @@ export const shopChannels = pgTable(
     canPin: boolean().notNull().default(false),
     canInvite: boolean().notNull().default(false),
     lostAt: ts(),
+    /** New posts in the channel become items of the shop (services/posts.ts). */
+    readPosts: boolean().notNull().default(false),
+    /** The shop checks each one before it is on sale. */
+    readAskFirst: boolean().notNull().default(true),
+    /** How many there are of each, when nobody is asked first. */
+    readPieces: integer().notNull().default(1),
     connectedBy: bigint({ mode: "number" }).notNull(),
     createdAt: createdAt(),
     removedAt: ts(),

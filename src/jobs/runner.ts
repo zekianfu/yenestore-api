@@ -10,11 +10,14 @@ import { env, telegramOnline } from "../env";
 import { ApiError } from "../lib/errors";
 import { log } from "../lib/logger";
 import { pick } from "../lib/say";
+import { photoFromTelegram } from "../bot/photo";
 import { cleanup } from "./cleanup";
 import { alertSweep } from "../services/alerts";
 import { ChannelStopped, channelSweep, deliverChannel } from "../services/channels";
 import { findSweep } from "../services/find-index";
 import { followSweep } from "../services/follows";
+import { postSweep } from "../services/posts";
+import { savePhoto } from "../services/storage";
 import { verifySweep } from "../services/verify";
 import { billingSweep } from "../services/billing";
 import { adSweep } from "../services/ads";
@@ -516,6 +519,8 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
   let backingUp: Promise<void> | null = null;
   let lastFind = 0;
   let finding: Promise<void> | null = null;
+  let lastPosts = 0;
+  let reading: Promise<void> | null = null;
   let lastMarket = 0;
   let marketing: Promise<void> | null = null;
   const tick = async () => {
@@ -686,6 +691,24 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
             finding = null;
           });
       }
+      // Posts sent to the bot, or new in a connected channel, become items (services/posts.ts).
+      if (!stopped && !reading && api && telegramOnline && Date.now() - lastPosts > 3_000) {
+        lastPosts = Date.now();
+        const from = api;
+        reading = postSweep(
+          { photo: (fileId) => photoFromTelegram(from, fileId), save: savePhoto },
+          () => stopped,
+        )
+          .then(
+            (read) => {
+              if (read) log.info("posts read", { read });
+            },
+            (err: unknown) => log.warn("post sweep failed", { err }),
+          )
+          .finally(() => {
+            reading = null;
+          });
+      }
       // The daily backup (R7) runs beside the rounds too; one copy a day gets the turn.
       if (!stopped && !backingUp && Date.now() - lastBackup > 10 * 60_000) {
         lastBackup = Date.now();
@@ -724,5 +747,6 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
     await verifying;
     await finding;
     await marketing;
+    await reading;
   };
 }

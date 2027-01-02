@@ -25,6 +25,7 @@ import { languagesOf } from "../services/queue";
 import { changeStatus } from "../services/orders";
 import { roleIn, shopById } from "../services/shops";
 import { setCanMessage, setVerifiedPhone, upsertTelegramUser } from "../services/users";
+import { postHandlers } from "./posts";
 import { alertFromBot, askedIn, chatAnswer, inlineAnswer } from "./find";
 
 /**
@@ -37,6 +38,7 @@ import { alertFromBot, askedIn, chatAnswer, inlineAnswer } from "./find";
  *   a shop's own channel   being added, its rights, join requests, "Post this?" (services/channels.ts)
  *   words written to it    searched, and answered with the first items (bot/find.ts)
  *   @yenestorebot bag      the same in any chat, to pick an item and send it
+ *   posts sent to it       made into the shop's items (bot/posts.ts)
  *   blocking the bot       marks the person unreachable
  * Sending is done by the job runner from the outbox, never directly from here.
  */
@@ -47,6 +49,7 @@ export const BOT_UPDATES = [
   "my_chat_member",
   "chat_join_request",
   "inline_query",
+  "channel_post",
 ] as const;
 
 export const START_TEXT =
@@ -397,6 +400,9 @@ export function createBot(token = env.TELEGRAM_BOT_TOKEN) {
       await ctx.answerCallbackQuery({ text: said, show_alert: true });
     }
   });
+
+  // Before the words: a forwarded post is words too.
+  postHandlers(bot, { langFor, start: START, open: OPEN_YENE_STORE });
 
   // Last of the messages: words nothing above took. Not a command, and not a card someone picked
   // from the rows while in this chat.

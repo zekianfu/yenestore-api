@@ -100,6 +100,9 @@ const channelView = (c: Channel) => ({
   reopen: c.reopen,
   soldOut: c.soldOut,
   askFirst: c.askFirst,
+  readPosts: c.readPosts,
+  readAskFirst: c.readAskFirst,
+  readPieces: c.readPieces,
   welcome: c.welcome,
   maxPerDay: c.maxPerDay,
   fromHour: c.fromHour,
@@ -527,6 +530,10 @@ export interface ChannelPatch {
   reopen?: boolean;
   soldOut?: boolean;
   askFirst?: boolean;
+  /** Its new posts become items (services/posts.ts): free, unlike posting into it. */
+  readPosts?: boolean;
+  readAskFirst?: boolean;
+  readPieces?: number;
   welcome?: boolean;
   maxPerDay?: number;
   fromHour?: number;
@@ -1558,6 +1565,8 @@ async function freshItems(tx: Tx, c: Channel, since: Date): Promise<Fresh[]> {
     where p.shop_id = ${c.shopId} and p.status = 'active' and p.platform_hidden_at is null and p.deleted_at is null
       and p.published_at > ${since.toISOString()}::timestamptz
       and ${inStock} and ${notPosted(c, since)}
+      -- Made from a post that stands there already (services/posts.ts).
+      and not exists (select 1 from post_items pi where pi.product_id = p.id and pi.origin_chat = ${c.chatId})
     order by p.published_at desc limit 200`);
   return rows.map((r) => ({ id: r.id, at: new Date(r.at) }));
 }

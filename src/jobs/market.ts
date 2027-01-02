@@ -8,6 +8,7 @@ import { auctionSweep, cleanAuctions } from "../services/auctions";
 import { applyBans, cleanBans } from "../services/bans";
 import { auctionPostTurn } from "../services/channels";
 import { groupSweep } from "../services/groups";
+import { cleanPosts } from "../services/posts";
 
 type Step = { name: string; run: (stop: () => boolean) => Promise<unknown> };
 
@@ -33,4 +34,5 @@ export async function marketSweep(stop: () => boolean = () => false): Promise<vo
 export async function cleanMarket(): Promise<void> {
   await cleanBans();
   await cleanAuctions();
+  await cleanPosts();
 }
