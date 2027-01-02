@@ -21,6 +21,7 @@ import { auctionRoutes } from "./auctions";
 import { buy } from "./buy";
 import { deals } from "./deals";
 import { catalogueRoutes } from "./catalogue";
+import { photoRoutes } from "./photo-search";
 import { postRoutes } from "./posts";
 import { body, idParam, positiveInt } from "./helpers";
 import { sell } from "./sell";
@@ -32,6 +33,7 @@ market.route("/", buy);
 market.route("/", sell);
 market.route("/", postRoutes);
 market.route("/", catalogueRoutes);
+market.route("/", photoRoutes);
 
 // ── Bans ─────────────────────────────────────────────────────
 

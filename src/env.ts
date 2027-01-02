@@ -128,6 +128,15 @@ const schema = z.object({
    */
   BACKUP_ENABLED: bool("false"),
   PG_DUMP_PATH: z.string().min(1).default("pg_dump"),
+  /**
+   * Where photo search gets its model (24 MB, once after each start, only while its switch is on).
+   * Any other address must hold the very same file: it is checked (services/photo-model.ts).
+   */
+  PHOTO_MODEL_URL: z
+    .url()
+    .default(
+      "https://huggingface.co/Xenova/dinov2-small/resolve/c2bb04a51fab207c420665f1946016107bffc701/onnx/model_quantized.onnx",
+    ),
 });
 
 export type Env = z.infer<typeof schema>;

@@ -410,6 +410,14 @@ CREATE TABLE "price_history" (
 	"at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "product_looks" (
+	"product_id" integer PRIMARY KEY NOT NULL,
+	"shop_id" integer NOT NULL,
+	"photo" text NOT NULL,
+	"numbers" "bytea",
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "question_messages" (
 	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "question_messages_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
 	"thread_id" integer NOT NULL,
@@ -610,6 +618,7 @@ ALTER TABLE "post_items" ADD CONSTRAINT "post_items_product_fk" FOREIGN KEY ("sh
 ALTER TABLE "post_messages" ADD CONSTRAINT "post_messages_batch_id_post_batches_id_fk" FOREIGN KEY ("batch_id") REFERENCES "public"."post_batches"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "post_messages" ADD CONSTRAINT "post_messages_item_id_post_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."post_items"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "price_history" ADD CONSTRAINT "price_history_variant_fk" FOREIGN KEY ("shop_id","variant_id") REFERENCES "public"."variants"("shop_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "product_looks" ADD CONSTRAINT "product_looks_product_fk" FOREIGN KEY ("shop_id","product_id") REFERENCES "public"."products"("shop_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "question_messages" ADD CONSTRAINT "question_messages_thread_id_question_threads_id_fk" FOREIGN KEY ("thread_id") REFERENCES "public"."question_threads"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "question_messages" ADD CONSTRAINT "question_messages_author_id_users_id_fk" FOREIGN KEY ("author_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "question_threads" ADD CONSTRAINT "question_threads_buyer_id_users_id_fk" FOREIGN KEY ("buyer_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -694,6 +703,8 @@ CREATE INDEX "post_messages_album_idx" ON "post_messages" USING btree ("chat_id"
 CREATE INDEX "post_messages_file_idx" ON "post_messages" USING btree ("file_uid");--> statement-breakpoint
 CREATE INDEX "post_messages_item_idx" ON "post_messages" USING btree ("item_id");--> statement-breakpoint
 CREATE INDEX "price_history_variant_idx" ON "price_history" USING btree ("variant_id","at");--> statement-breakpoint
+CREATE INDEX "product_looks_shop_idx" ON "product_looks" USING btree ("shop_id");--> statement-breakpoint
+CREATE INDEX "product_looks_updated_idx" ON "product_looks" USING btree ("updated_at","product_id");--> statement-breakpoint
 CREATE INDEX "question_messages_thread_idx" ON "question_messages" USING btree ("thread_id","id");--> statement-breakpoint
 CREATE INDEX "question_messages_author_idx" ON "question_messages" USING btree ("author_id");--> statement-breakpoint
 CREATE INDEX "question_messages_public_idx" ON "question_messages" USING btree ("thread_id") WHERE "question_messages"."public_for" is not null;--> statement-breakpoint

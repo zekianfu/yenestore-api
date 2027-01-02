@@ -16,6 +16,8 @@ import { alertSweep } from "../services/alerts";
 import { ChannelStopped, channelSweep, deliverChannel } from "../services/channels";
 import { findSweep } from "../services/find-index";
 import { followSweep } from "../services/follows";
+import { stopModel } from "../services/photo-model";
+import { photoSweep } from "../services/photo-search";
 import { postSweep } from "../services/posts";
 import { savePhoto } from "../services/storage";
 import { verifySweep } from "../services/verify";
@@ -523,6 +525,8 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
   let finding: Promise<void> | null = null;
   let lastPosts = 0;
   let reading: Promise<void> | null = null;
+  let lastLooks = 0;
+  let looking: Promise<void> | null = null;
   let lastMarket = 0;
   let marketing: Promise<void> | null = null;
   const tick = async () => {
@@ -711,6 +715,20 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
             reading = null;
           });
       }
+      // What the shops' photos look like, only while "Search with a photo" is on (services/photo-search.ts).
+      if (!stopped && !looking && Date.now() - lastLooks > 10_000) {
+        lastLooks = Date.now();
+        looking = photoSweep(() => stopped)
+          .then(
+            (read) => {
+              if (read) log.info("shop photos read for the photo search", { read });
+            },
+            (err: unknown) => log.warn("photo sweep failed", { err }),
+          )
+          .finally(() => {
+            looking = null;
+          });
+      }
       // The daily backup (R7) runs beside the rounds too; one copy a day gets the turn.
       if (!stopped && !backingUp && Date.now() - lastBackup > 10 * 60_000) {
         lastBackup = Date.now();
@@ -750,5 +768,7 @@ export function startRunner(api: Api | null, everyMs = 2000): () => Promise<void
     await finding;
     await marketing;
     await reading;
+    await looking;
+    stopModel();
   };
 }

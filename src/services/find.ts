@@ -31,6 +31,7 @@ import { recordSearch } from "./foryou";
 import { lexicon } from "./find-lexicon";
 import { countSearch } from "./find-stats";
 import { productCards, shopCard, shopCols, showsOtherShops } from "./marketplace";
+import { alikeIds, LOOK_RE } from "./photo-search";
 import { isOn, requireOn } from "./switches";
 
 export const PAGE = 24;
@@ -131,7 +132,16 @@ export function readAddress(get: (name: string) => string | undefined) {
     verified: on("verified"),
     stock: on("stock"),
   };
-  return { q: (get("q") ?? "").slice(0, MAX_QUERY), chosen, sort, page, exact: on("exact") };
+  const v = get("v");
+  return {
+    q: (get("q") ?? "").slice(0, MAX_QUERY),
+    chosen,
+    sort,
+    page,
+    exact: on("exact"),
+    /** What a photo looks like (photo-search.ts). */
+    v: v && LOOK_RE.test(v) ? v : null,
+  };
 }
 
 /** One shop's own items, or every open shop's. */
@@ -156,6 +166,8 @@ export interface FindInput {
   count?: boolean;
   /** False where a paid item could not be marked as one (the bot's answers). */
   ads?: boolean;
+  /** Only what looks like this photo, the most alike first (photo-search.ts). */
+  v?: string | null;
 }
 
 // ── From what was asked to what the database is asked ────────
@@ -167,6 +179,15 @@ export interface Part {
   query?: string;
   /** Or a plain condition. */
   cond?: SQL;
+  /** What looks like a photo, the most alike first: their best order. */
+  alike?: SQL;
+}
+
+/** Items that look like a photo, as one more thing asked for. */
+async function photoPart(v: string | null | undefined): Promise<Part[]> {
+  if (!v) return [];
+  const ids = sql`${`{${(await alikeIds(v)).join(",")}}`}::int[]`;
+  return [{ group: "photo", cond: sql`ps.product_id = any(${ids})`, alike: ids }];
 }
 
 const tagList = (group: string, keys: readonly string[]) => keys.map((k) => `${group}:${k}`);
@@ -292,7 +313,7 @@ export function partsOf(r: Reading, c: Chosen, strict = false): Part[] {
   return parts;
 }
 /** Parts that come from the words themselves, not from a filter that could be left out. */
-const OWN_WORDS = /^(?:word:|words$|parts$)/;
+const OWN_WORDS = /^(?:word:|words$|parts$|photo$)/;
 const RATED = sql.raw("(s.rating_count > 0 and s.rating_total >= 4 * s.rating_count)");
 
 /**
@@ -389,8 +410,10 @@ export async function idsOf(
   offset: number,
   limit: number,
 ): Promise<number[]> {
-  if (sort !== "best") {
+  const alike = parts.find((p) => p.alike)?.alike;
+  if (sort !== "best" || alike) {
     const order = {
+      best: sql`array_position(${alike}, ps.product_id)`,
       up: sql`${PRICE_NOW} asc, ps.product_id desc`,
       down: sql`${PRICE_NOW} desc, ps.product_id desc`,
       new: sql`ps.published_at desc nulls last, ps.product_id desc`,
@@ -720,14 +743,15 @@ export async function find(input: FindInput) {
   const chosen = input.chosen ?? NOTHING_CHOSEN;
   const page = Math.min(Math.max(input.page ?? 1, 1), MOST_PAGES);
   const lex = await lexicon();
+  const photo = await photoPart(input.v);
   let r = readSearch(input.q, lex, { exact: input.exact });
-  let parts = partsOf(r, chosen);
+  let parts = [...partsOf(r, chosen), ...photo];
   const nothing = parts.length === 0 && !everything(input);
   let total = nothing ? 0 : await countOf(parts, scope);
   if (r.fixed) {
     // Never fix a word that finds something as typed: it may be in a description, or new today.
     const typed = readSearch(input.q, lex, { exact: true });
-    const typedParts = partsOf(typed, chosen);
+    const typedParts = [...partsOf(typed, chosen), ...photo];
     const n = typedParts.length ? await countOf(typedParts, scope) : 0;
     if (n > 0) {
       r = typed;
@@ -743,9 +767,9 @@ export async function find(input: FindInput) {
   const [cards, chips, shopRows, near, ad, others] = await Promise.all([
     cardsOf(ids, scope),
     first ? chipsOf(r, chosen) : [],
-    first && scope.shopId === null && r.rest ? shopsNamed(r.rest, 5) : [],
-    first && total === 0 && !nothing ? nearRows(r, chosen, parts, scope) : ([] as NearRow[]),
-    first && input.ads !== false && scope.shopId === null && sort === "best" && total
+    first && scope.shopId === null && r.rest && !photo.length ? shopsNamed(r.rest, 5) : [],
+    first && total === 0 && !nothing && !photo.length ? nearRows(r, chosen, parts, scope) : ([] as NearRow[]),
+    first && input.ads !== false && scope.shopId === null && sort === "best" && total && !photo.length
       ? adFor(words, parts, r, chosen, scope)
       : null,
     first && input.shop && total === 0 && !nothing ? fromOthers(input.shop.id, r, chosen, parts) : null,
@@ -757,7 +781,7 @@ export async function find(input: FindInput) {
 
   const viewer = input.viewer;
   if (ad && viewer) await recordSeen([ad.ad!], viewer.id);
-  if (first && words.length >= 2 && input.count !== false) {
+  if (first && words.length >= 2 && input.count !== false && !photo.length) {
     if (viewer) await recordSearch(viewer, words, input.shop?.id);
     countSearch({
       words,
@@ -871,18 +895,19 @@ export interface FilterValue {
  * How many items each filter would leave. A group is counted as if nothing in it were chosen, so
  * the other choices keep their numbers ("White 12, Black 9" while White is on).
  */
-export async function findFilters(input: Pick<FindInput, "q" | "chosen" | "exact" | "shop" | "sort">) {
+export async function findFilters(input: Pick<FindInput, "q" | "chosen" | "exact" | "shop" | "sort" | "v">) {
   const scope: Scope = { shopId: input.shop?.id ?? null, paused: input.shop?.row.status === "paused" };
   if (scope.shopId === null) await requireOn("marketplace");
   const c = input.chosen ?? NOTHING_CHOSEN;
   const lex = await lexicon();
+  const photo = await photoPart(input.v);
   let r = readSearch(input.q, lex, { exact: input.exact });
   if (r.fixed) {
     const typed = readSearch(input.q, lex, { exact: true });
-    const typedParts = partsOf(typed, c);
+    const typedParts = [...partsOf(typed, c), ...photo];
     if (typedParts.length && (await countOf(typedParts, scope)) > 0) r = typed;
   }
-  const parts = partsOf(r, c);
+  const parts = [...partsOf(r, c), ...photo];
   const always = parts.filter((p) => OWN_WORDS.test(p.group) || (p.group === "cat" && !c.tags.cat?.length));
   const colours = c.tags.colour ?? r.filters.filter((f) => f.group === "colour").map((f) => f.key);
   const sizes = c.tags.size ?? r.filters.filter((f) => f.group === "size").map((f) => f.key);

@@ -55,7 +55,7 @@ export async function resetDb() {
     group_members, groups, group_offers, earn_settings, earn_items, earn_people, earn_links, earn_visits, earnings,
     earn_payouts, saved_items, deposit_moves, deposit_returns, bans, strikes, cheat_flags,
     things, thing_photos, id_checks, question_threads, question_messages, order_problems,
-    post_messages, post_items, post_batches,
+    post_messages, post_items, post_batches, product_looks,
     shops, users restart identity cascade`);
   // Auctions start switched off; the tests are about what they do when they are on.
   await db.execute(sql`insert into feature_switches (key, enabled) values ('auctions', true)`);

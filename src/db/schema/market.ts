@@ -10,6 +10,7 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   foreignKey,
   index,
   integer,
@@ -1199,5 +1200,32 @@ export const postMessages = pgTable(
     index("post_messages_album_idx").on(t.chatId, t.albumId),
     index("post_messages_file_idx").on(t.fileUid),
     index("post_messages_item_idx").on(t.itemId),
+  ],
+);
+
+// ── Search with a photo ──────────────────────────────────────
+
+const bytes = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+
+/** What an item's first photo looks like, as numbers (src/photo/child.ts), to find others like it. */
+export const productLooks = pgTable(
+  "product_looks",
+  {
+    productId: integer().primaryKey(),
+    shopId: integer().notNull(),
+    /** The photo they are of: another first photo is read again. */
+    photo: text().notNull(),
+    /** Null when the photo couldn't be read; it is tried again a day later. */
+    numbers: bytes(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "product_looks_product_fk",
+      columns: [t.shopId, t.productId],
+      foreignColumns: [products.shopId, products.id],
+    }).onDelete("cascade"),
+    index("product_looks_shop_idx").on(t.shopId),
+    index("product_looks_updated_idx").on(t.updatedAt, t.productId),
   ],
 );
