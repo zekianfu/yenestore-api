@@ -17,12 +17,15 @@ import { log } from "../lib/logger";
 import { formatEtb } from "../lib/money";
 import { rateLimit } from "../lib/rate-limit";
 import { YENE_CARD_JPEG } from "../lib/share-card";
-import { homeLink, productLink, shopLink } from "../lib/start-param";
+import { homeLink, productLink, sharedLink, shopLink } from "../lib/start-param";
 import { pricedNow } from "./prices";
 import { readPublicImage } from "./storage";
 
 export type ShareTarget =
-  { kind: "market" } | { kind: "shop"; code: string } | { kind: "product"; code: string; productId: string };
+  | { kind: "market" }
+  | { kind: "shop"; code: string }
+  // sharer: whose link it is, with Share and earn (services/earn.ts).
+  | { kind: "product"; code: string; productId: string; sharer?: string };
 
 type Lang = "en" | "am";
 
@@ -132,11 +135,12 @@ export async function shareResult(target: ShareTarget, lang: Lang): Promise<Inli
         ? formatEtb(p.low)
         : "";
   const photo = await firstPhoto(shop.id, p.id);
+  const link = productLink(bot, shop.code, p.publicId);
   return card(
     shareImageUrl("p", p.publicId, photo ?? shop.logo),
     [p.name, [price, shop.name].filter(Boolean).join(" · ")].join("\n"),
     WORDS.open[lang],
-    productLink(bot, shop.code, p.publicId),
+    target.sharer ? sharedLink(link, target.sharer) : link,
   );
 }
 

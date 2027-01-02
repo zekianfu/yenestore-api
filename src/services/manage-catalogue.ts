@@ -36,6 +36,7 @@ import {
   optionNamesAllowed,
 } from "../lib/shop-types";
 import { reindex } from "./find-index";
+import { hasTopPlace, leaveDeals } from "./deals";
 import { kindOf, publicKind } from "./kinds";
 import { normalizeSearch } from "../lib/text";
 import { planLimits } from "./billing";
@@ -514,6 +515,13 @@ export async function deleteProduct(shopId: ShopId, actorId: number, publicId: s
         "conflict",
         "This item has an ad that is waiting, booked or running. You can delete it once the ad ends.",
       );
+    if (await hasTopPlace(tx, p.id))
+      throw new ApiError(
+        409,
+        "conflict",
+        "This item has a paid top place on Deals day. Take it out of the day first.",
+      );
+    await leaveDeals(tx, shopId, actorId, "The shop deleted the item.", p.id);
     await tx
       .update(products)
       .set({

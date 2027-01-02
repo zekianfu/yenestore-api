@@ -26,6 +26,8 @@ import {
   postItem,
   startConnect,
 } from "../services/channels";
+import { dealsToCheck } from "../services/deals";
+import { earnPercent, noteShared } from "../services/earn";
 import { getProduct, listCategories, listProducts, priceCart } from "../services/catalogue";
 import {
   buyerOrdersEverywhere,
@@ -393,6 +395,9 @@ v1.post("/session", async (c) => {
   // From a button in the shop's own channel: counted for the owner (services/channels.ts).
   if ((entry.kind === "shop" || entry.kind === "product") && entry.post)
     await noteVisit(user.id, entry.code, entry.post);
+  // From someone's own link to an item (services/earn.ts).
+  if (entry.kind === "product" && entry.sharer)
+    await noteShared(user.id, entry.code, entry.productId, entry.sharer);
   return c.json({
     token,
     expiresAt,
@@ -739,6 +744,8 @@ v1.get("/shops/:code/products/:publicId", async (c) => {
     );
   return c.json({
     ...product,
+    // "Share and earn": what part of the price someone who shares it gets, or null.
+    earnPercent: await earnPercent(shopId, publicId.data, c.get("user")),
     // What the Share button sends.
     link: shortProductLink(shortLinkBase, env.TELEGRAM_BOT_USERNAME, shop.code, publicId.data),
   });
@@ -2094,14 +2101,15 @@ const noteBody = z.object({ note: z.string().trim().min(5, "Write at least a few
 
 v1.get("/admin/dashboard", async (c) => {
   await requirePlatform(c.get("user").id, ALL_STAFF);
-  const [d, openReports, badgeRequests, stuck, toDecide] = await Promise.all([
+  const [d, openReports, badgeRequests, stuck, toDecide, dealItems] = await Promise.all([
     dashboard(),
     openReportCount(),
     pendingVerifyCount(),
     stuckCount(),
     decideCount(),
+    dealsToCheck(),
   ]);
-  return c.json({ ...d, openReports, badgeRequests, stuck, toDecide });
+  return c.json({ ...d, openReports, badgeRequests, stuck, toDecide, dealItems });
 });
 
 const shopFilter = z.enum(["all", "setup", "open", "paused", "closed"]);

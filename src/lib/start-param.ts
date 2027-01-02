@@ -20,6 +20,11 @@
  *   admin_s<16 characters>  a link to join Yene Store's own staff
  *   apply | admin | join_<16 characters>
  *   pc_<32 characters>       signing in on a computer, from the code on its screen (2 Jan)
+ *   deals                    Deals day (from a message when it starts)
+ *   earnings                 what the person earned by sharing
+ *   bole-mobile_p8K3fQ_eAb3dE5fG  an item, shared by the person with that code (Share and earn)
+ *   manage_bole-mobile_deals | _earn   the shop's Deals day, its Share and earn
+ *   admin_d12               the items sent for Deals day 12 (from the staff alert)
  *   alerts | alerts_12      the buyer's item alerts, or one of them (from an alert message)
  *
  * `_` separates the parts; shop codes never contain it. Opening a link grants nothing by
@@ -28,7 +33,7 @@
 export type Entry =
   | { kind: "home" }
   | { kind: "shop"; code: string; post?: number }
-  | { kind: "product"; code: string; productId: string; post?: number }
+  | { kind: "product"; code: string; productId: string; post?: number; sharer?: string }
   | { kind: "order"; code: string; orderId: string }
   | {
       kind: "manage";
@@ -44,14 +49,18 @@ export type Entry =
         | "day"
         | "messages"
         | "page"
-        | "channels";
+        | "channels"
+        | "deals"
+        | "earn";
     }
   | { kind: "apply" }
-  | { kind: "admin"; requestId?: number; paymentId?: number; adId?: number }
+  | { kind: "admin"; requestId?: number; paymentId?: number; adId?: number; dealId?: number }
   | { kind: "staffJoin"; token: string }
   | { kind: "join"; token: string }
   | { kind: "computer"; code: string }
   | { kind: "alerts"; alertId?: number }
+  | { kind: "deals" }
+  | { kind: "earnings" }
   | { kind: "unknown" };
 
 export const SHOP_CODE_RE = /^[a-z][a-z0-9-]{2,29}$/;
@@ -80,6 +89,9 @@ const RESERVED = new Set([
   "about",
   "products",
   "shops",
+  // Deals day and My earnings (services/deals.ts, earn.ts).
+  "deals",
+  "earnings",
 ]);
 
 export function isValidShopCode(code: string): boolean {
@@ -100,6 +112,8 @@ export function parseStartParam(raw: string | undefined): Entry {
   if (raw === "admin") return { kind: "admin" };
   if (raw === "manage") return { kind: "manage" };
   if (raw === "alerts") return { kind: "alerts" };
+  if (raw === "deals") return { kind: "deals" };
+  if (raw === "earnings") return { kind: "earnings" };
 
   const parts = raw.split("_");
   if (parts[0] === "admin") {
@@ -109,6 +123,8 @@ export function parseStartParam(raw: string | undefined): Entry {
     if (m) return { kind: "admin", requestId: Number(m[1]) };
     const p = parts.length === 2 ? /^p([1-9]\d{0,8})$/.exec(parts[1]!) : null;
     if (p) return { kind: "admin", paymentId: Number(p[1]) };
+    const d = parts.length === 2 ? /^d([1-9]\d{0,8})$/.exec(parts[1]!) : null;
+    if (d) return { kind: "admin", dealId: Number(d[1]) };
     const a = parts.length === 2 ? /^a([1-9]\d{0,8})$/.exec(parts[1]!) : null;
     return a ? { kind: "admin", adId: Number(a[1]) } : { kind: "unknown" };
   }
@@ -138,6 +154,8 @@ export function parseStartParam(raw: string | undefined): Entry {
     if (parts[2] === "money") return { kind: "manage", code, page: "money" };
     if (parts[2] === "page") return { kind: "manage", code, page: "page" };
     if (parts[2] === "channels") return { kind: "manage", code, page: "channels" };
+    if (parts[2] === "deals") return { kind: "manage", code, page: "deals" };
+    if (parts[2] === "earn") return { kind: "manage", code, page: "earn" };
     if (parts[2] === "day") return { kind: "manage", code, page: "day" };
     if (parts[2] === "messages") return { kind: "manage", code, page: "messages" };
     const m = /^o([1-9]\d{0,8})$/.exec(parts[2]!);
@@ -148,13 +166,17 @@ export function parseStartParam(raw: string | undefined): Entry {
   const from = parts.length > 1 ? /^c([1-9]\d{0,8})$/.exec(parts[parts.length - 1]!) : null;
   const post = from ? { post: Number(from[1]) } : {};
   if (from) parts.pop();
+  // Who shared it (services/earn.ts): only after an item, and never with a channel post.
+  const by = !from && parts.length === 3 ? /^e([A-Za-z0-9]{8})$/.exec(parts[2]!) : null;
+  if (by) parts.pop();
   const [code, rest] = parts;
   // Old codes stay valid forever, so only the format is checked here, not the reserved list.
   if (!code || !SHOP_CODE_RE.test(code) || parts.length > 2) return { kind: "unknown" };
   if (rest === undefined) return { kind: "shop", code, ...post };
   const product = /^p([A-Za-z0-9]{6})$/.exec(rest);
-  if (product) return { kind: "product", code, productId: product[1]!, ...post };
-  const order = from ? null : /^o([A-Za-z0-9]{10})$/.exec(rest);
+  if (product)
+    return { kind: "product", code, productId: product[1]!, ...post, ...(by ? { sharer: by[1]! } : {}) };
+  const order = from || by ? null : /^o([A-Za-z0-9]{10})$/.exec(rest);
   if (order) return { kind: "order", code, orderId: order[1]! };
   return { kind: "unknown" };
 }
@@ -165,7 +187,7 @@ export function parseStartParam(raw: string | undefined): Entry {
  * Buttons inside Telegram keep the t.me links below, which open the app without a browser step.
  * A shop whose code is one of this server's own paths (made before it was reserved) keeps t.me.
  */
-const ROUTE_TAKEN = new Set(["health", "telegram", "about"]);
+const ROUTE_TAKEN = new Set(["health", "telegram", "about", "deals"]);
 export function shortHomeLink(base: string): string {
   return base;
 }
@@ -187,6 +209,25 @@ export function shopLink(bot: string, code: string): string {
 }
 export function productLink(bot: string, code: string, productPublicId: string): string {
   return `https://t.me/${bot}?startapp=${code}_p${productPublicId}`;
+}
+/** An item's link that says who shared it (services/earn.ts). */
+export function sharedLink(link: string, sharer: string): string {
+  return `${link}_e${sharer}`;
+}
+export function dealsLink(bot: string): string {
+  return `https://t.me/${bot}?startapp=deals`;
+}
+export function earningsLink(bot: string): string {
+  return `https://t.me/${bot}?startapp=earnings`;
+}
+export function manageDealsLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_deals`;
+}
+export function manageEarnLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_earn`;
+}
+export function adminDealLink(bot: string, dealId: number): string {
+  return `https://t.me/${bot}?startapp=admin_d${dealId}`;
 }
 export function orderLink(bot: string, code: string, orderPublicId: string): string {
   return `https://t.me/${bot}?startapp=${code}_o${orderPublicId}`;

@@ -5,10 +5,16 @@
  */
 import { log } from "../lib/logger";
 import { applyBans, cleanBans } from "../services/bans";
+import { cleanDeals, tellStarted } from "../services/deals";
+import { cleanEarn, earnSweep } from "../services/earn";
 
 type Step = { name: string; run: (stop: () => boolean) => Promise<unknown> };
 
-const STEPS: Step[] = [{ name: "bans", run: () => applyBans() }];
+const STEPS: Step[] = [
+  { name: "bans", run: () => applyBans() },
+  { name: "deals", run: () => tellStarted() },
+  { name: "earn", run: () => earnSweep() },
+];
 
 export async function marketSweep(stop: () => boolean = () => false): Promise<void> {
   for (const step of STEPS) {
@@ -24,4 +30,6 @@ export async function marketSweep(stop: () => boolean = () => false): Promise<vo
 /** Once an hour, with the other housekeeping (cleanup.ts). */
 export async function cleanMarket(): Promise<void> {
   await cleanBans();
+  await cleanDeals();
+  await cleanEarn();
 }

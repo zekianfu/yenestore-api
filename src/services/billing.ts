@@ -6,8 +6,9 @@
  * Everything here is off until a super admin switches the paywall on. While it is off no fee or
  * plan is asked for, no shop is paused for billing, and no plan limit applies.
  */
-import { and, asc, count, desc, eq, inArray, lte, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { db, type Conn, type Tx } from "../db";
+import { confirmTopPlace } from "./deals";
 import { onOrWasOnTeam } from "./own-shop";
 import {
   auditLog,
@@ -26,7 +27,7 @@ import { isUniqueViolation } from "../lib/db-errors";
 import { ApiError } from "../lib/errors";
 import { formatEtb } from "../lib/money";
 import { both, dayBoth, etbAm, type Both, type Say } from "../lib/say";
-import { adminPaymentLink, manageBillingLink, manageLink } from "../lib/start-param";
+import { adminPaymentLink, manageBillingLink, manageDealsLink, manageLink } from "../lib/start-param";
 import { queueMessage } from "./queue";
 import { paperExists, receiptBelongsTo } from "./storage";
 
@@ -532,7 +533,7 @@ export const DUPLICATE = () =>
   );
 
 /** People who check payments: super admins and reviewers. */
-async function checkers(conn: Conn) {
+export async function checkers(conn: Conn) {
   const rows = await conn
     .select({ userId: platformStaff.userId })
     .from(platformStaff)
@@ -540,7 +541,7 @@ async function checkers(conn: Conn) {
   return rows.map((r) => r.userId);
 }
 
-async function ownersOf(shopId: number, conn: Conn) {
+export async function ownersOf(shopId: number, conn: Conn) {
   const rows = await conn
     .select({ userId: shopMembers.userId })
     .from(shopMembers)
@@ -618,8 +619,8 @@ export async function submitPlanPayment(shopId: ShopId, userId: number, raw: Pla
           and(
             eq(payments.shopId, shopId),
             eq(payments.status, "waiting"),
-            // Ad payments have their own limit (ads.ts): they never stop a shop paying its plan.
-            ne(payments.kind, "ad"),
+            // Ads and top places have their own limits: they never stop a shop paying its plan.
+            eq(payments.kind, "plan"),
           ),
         );
       if ((waiting?.n ?? 0) >= MAX_WAITING)
@@ -682,6 +683,8 @@ export async function refuseOwnPayment(tx: Tx, p: typeof payments.$inferSelect, 
 
 /** Staff confirm a plan payment: the shop's paid time grows, and a billing pause is lifted. */
 export async function confirmPayment(id: number, staffId: number) {
+  const [k] = await db.select({ kind: payments.kind }).from(payments).where(eq(payments.id, id));
+  if (k?.kind === "deal") return confirmTopPlace(id, staffId);
   return db.transaction(async (tx) => {
     const [p] = await tx.select().from(payments).where(eq(payments.id, id)).for("update");
     if (!p) throw new ApiError(404, "not_found", "Payment not found.");
@@ -775,7 +778,7 @@ export async function rejectPayment(id: number, staffId: number, note: string, r
   return db.transaction(async (tx) => {
     const [p] = await tx.select().from(payments).where(eq(payments.id, id)).for("update");
     if (!p) throw new ApiError(404, "not_found", "Payment not found.");
-    if (p.kind !== "plan")
+    if (p.kind !== "plan" && p.kind !== "deal")
       throw new ApiError(
         409,
         "conflict",
@@ -820,7 +823,11 @@ export async function rejectPayment(id: number, staffId: number, note: string, r
               `ለ${shop!.name} የላኩትን ክፍያ ማረጋገጥ አልቻልንም።\n\nምክንያት፦ ${reason}\n\nትክክለኛውን መረጃ አስገብተው እንደገና መላክ ይችላሉ።`,
             ),
         buttons: [
-          [{ text: PLAN_AND_PAYMENTS, url: manageBillingLink(env.TELEGRAM_BOT_USERNAME, shop!.code) }],
+          [
+            p.kind === "deal"
+              ? { text: DEALS_DAY, url: manageDealsLink(env.TELEGRAM_BOT_USERNAME, shop!.code) }
+              : { text: PLAN_AND_PAYMENTS, url: manageBillingLink(env.TELEGRAM_BOT_USERNAME, shop!.code) },
+          ],
         ],
       });
     return id;
@@ -901,6 +908,9 @@ export async function markNotReceived(id: number, staffId: number, note: string)
       ) or exists (
         select 1 from ads ad join products pr on pr.shop_id = ad.shop_id and pr.id = ad.product_id
         where ad.id = ${p.adId} and pr.deleted_at is not null
+      ) or exists (
+        select 1 from deal_items di join deal_days dd on dd.id = di.deal_id
+        where di.id = ${p.dealItemId} and (dd.cancelled_at is not null or di.status in ('declined', 'withdrawn'))
       ) as deleted`);
     if (!gone?.deleted)
       throw new ApiError(
@@ -939,6 +949,10 @@ export async function markNotReceived(id: number, staffId: number, note: string)
   });
 }
 
+/** For a top place on Deals day: the item it is for. */
+const dealItemName = sql<string | null>`(select pr.name from deal_items di
+  join products pr on pr.shop_id = di.shop_id and pr.id = di.product_id where di.id = ${payments.dealItemId})`;
+
 export type PaymentTab = "waiting" | "refund" | "done";
 const TAB_STATUSES: Record<PaymentTab, Array<Payment["status"]>> = {
   waiting: ["waiting"],
@@ -960,6 +974,8 @@ export async function listPayments(tab: PaymentTab) {
       shopName: shops.name,
       applicationId: payments.applicationId,
       adId: payments.adId,
+      dealItemId: payments.dealItemId,
+      itemName: dealItemName,
       createdAt: payments.createdAt,
     })
     .from(payments)
@@ -985,6 +1001,7 @@ export async function paymentDetail(id: number) {
       planName: plans.name,
       shopName: shops.name,
       shopCode: shops.code,
+      itemName: dealItemName,
     })
     .from(payments)
     .leftJoin(plans, eq(plans.id, payments.planId))
@@ -998,6 +1015,7 @@ export async function paymentDetail(id: number) {
     planName: p.planName,
     shopName: p.shopName,
     shopCode: p.shopCode,
+    itemName: p.itemName,
   };
 }
 
@@ -1191,6 +1209,7 @@ export async function adminShopBilling(shop: typeof shops.$inferSelect) {
 const REMIND_DAYS = [7, 3, 1] as const;
 
 const OPEN_MY_SHOP = both("Open my shop", "ሱቄን ክፈት");
+const DEALS_DAY = both("Deals day", "የቅናሽ ቀን");
 const PLAN_AND_PAYMENTS = both("Plan and payments", "ዕቅድና ክፍያዎች");
 const OPEN_AGAIN = both("Your shop is open to buyers again.", "ሱቅዎ ለገዢዎች እንደገና ክፍት ነው።");
 

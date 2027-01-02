@@ -32,13 +32,15 @@ beforeEach(async () => {
   item = s.productPublicIds[0]!;
 });
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = any;
 const call = async (who: User, method: string, path: string, body?: unknown) => {
   const res = await app.request(`/v1${path}`, {
     method,
     headers: bearer(who),
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: res.status, body: (await res.json()) as any };
+  return { status: res.status, body: (await res.json()) as Json };
 };
 const path = () => `/manage/hana-bags/products/${item}/wholesale`;
 const STEPS = [
@@ -140,7 +142,7 @@ describe("the quote", () => {
       { variantId: grey!.id, qty: 15 },
       { variantId: s.variants[1]!, qty: 1 },
     ]);
-    const of = (id: number) => q.body.lines.find((l: any) => l.variantId === id);
+    const of = (id: number) => q.body.lines.find((l: Json) => l.variantId === id);
     expect(of(grey!.id)).toMatchObject({
       unitSantim: 105_000,
       normalSantim: 120_000,
@@ -171,7 +173,7 @@ describe("the quote", () => {
     ];
     const q = await quote(lines);
     const made = await call(buyer, "POST", "/shops/hana-bags/orders", {
-      items: q.body.lines.map((l: any) => ({
+      items: q.body.lines.map((l: Json) => ({
         variantId: l.variantId,
         qty: l.qty,
         priceSantim: l.unitSantim,
