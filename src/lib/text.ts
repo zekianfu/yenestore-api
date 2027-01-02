@@ -48,3 +48,9 @@ export function maskPhone(phone: string): string {
   const m = /^\+251(\d)(\d{6})(\d{2})$/.exec(phone);
   return m ? `+251 ${m[1]}•• ••• •${m[3]}` : "••••";
 }
+
+/** A phone number or @name someone typed isn't shown to everyone. */
+export const withoutNumbers = (text: string) =>
+  text
+    .replace(/(?:\+?\s*251|(?<!\d)0?)[\s().-]*[79](?:[\s().-]*\d){8}(?!\d)/g, "•••")
+    .replace(/@\w{4,}/g, "•••");

@@ -27,6 +27,7 @@ import {
   shopPage,
   shopsPage,
   sitemapIndex,
+  thingPage,
   urlSet,
   type Hl,
   type ListKind,
@@ -60,6 +61,7 @@ import { find, findFilters, readAddress } from "../services/find";
 import { searchStart, suggest } from "../services/find-suggest";
 import { dayNow } from "../services/deals";
 import { shareImageUrl } from "../services/share";
+import { sitemapThings, webThing } from "../services/things";
 
 /**
  * The public site at the short-link address (yenestore.net): /, /products, /deals, /shops (each with a page
@@ -370,6 +372,12 @@ async function itemAnswer(c: Context, code: string, publicId: string): Promise<P
   return itemPage(ctxOf(c), shop, item, shareImageUrl("p", item.publicId, photoKey ?? shop.logoKey));
 }
 
+/** Something a person sells without a shop: on sale now, or the same "not found" as anything else. */
+async function thingAnswer(c: Context, id: string): Promise<Page> {
+  const t = PRODUCT_RE.test(id) ? await webThing(id) : null;
+  return t ? thingPage(ctxOf(c), t, shareImageUrl("t", t.id, t.photoKey)) : notFound(c);
+}
+
 function text(c: Context, body: string, type: string, maxAge = SITEMAP_MAX_AGE) {
   c.header("Content-Type", type);
   c.header("Cache-Control", `public, max-age=${maxAge}`);
@@ -423,7 +431,7 @@ async function sitemapFile(name: string): Promise<string | null> {
   if (name === "sitemap.xml") {
     body = sitemapIndex(b, await itemPages());
   } else if (name === "sitemap-pages.xml") {
-    const [shopRows, kinds] = await Promise.all([sitemapShops(), webKindCounts()]);
+    const [shopRows, kinds, things] = await Promise.all([sitemapShops(), webKindCounts(), sitemapThings()]);
     const withItems = kinds.filter((k) => k.items > 0);
     const withShops = kinds.filter((k) => k.shops > 0);
     body = urlSet(b, [
@@ -436,6 +444,7 @@ async function sitemapFile(name: string): Promise<string | null> {
       ...(withShops.length ? [{ path: "/shops" }] : []),
       ...withShops.map((k) => ({ path: `/shops/${k.slug}` })),
       ...shopRows.map((s) => ({ path: `/${s.code}`, updatedAt: s.updatedAt })),
+      ...things.map((t) => ({ path: `/thing/${t.id}`, updatedAt: t.updatedAt })),
     ]);
   } else {
     const n = /^sitemap-items-([1-9][0-9]{0,3})\.xml$/.exec(name);
@@ -510,6 +519,7 @@ export function mountShortLinks(app: Hono) {
   app.get("/:code{[A-Za-z][A-Za-z0-9-]{2,40}}", (c) => {
     const code = c.req.param("code").toLowerCase();
     if (code === "telegram" || code === "health") return c.notFound();
+    if (code === "thing") return send(c, notFound(c));
     if (code === "apply") return serve(c, "/apply", async () => applyPage(ctxOf(c), yeneImage()), null);
     if (code === "about") return serve(c, "/about", async () => aboutPage(ctxOf(c), yeneImage()), null);
     if (code === "deals") return dealsAnswer(c);
@@ -523,6 +533,7 @@ export function mountShortLinks(app: Hono) {
     const code = c.req.param("code").toLowerCase();
     if (code === "telegram" || code === "health") return c.notFound();
     const item = c.req.param("item");
+    if (code === "thing") return serve(c, `/thing/${item}`, () => thingAnswer(c, item), `thing_${item}`);
     if (!SHOP_CODE_RE.test(code)) return send(c, notFound(c));
     return serve(
       c,

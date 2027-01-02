@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import {
   DeleteObjectsCommand,
   GetObjectCommand,
@@ -37,7 +37,13 @@ export type ImageType = keyof typeof IMAGE_TYPES;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export type UploadKind = "product" | "logo" | "post" | "ad" | "page";
 
-const FOLDER: Record<UploadKind, string> = { product: "p", logo: "logo", post: "post", ad: "ad", page: "page" };
+const FOLDER: Record<UploadKind, string> = {
+  product: "p",
+  logo: "logo",
+  post: "post",
+  ad: "ad",
+  page: "page",
+};
 // s/0/ad/… holds Yene Store's own banners (no shop has id 0).
 const KEY_RE = /^s\/(\d{1,9})\/(p|logo|post|ad|page)\/[0-9a-f-]{36}\.(jpg|png|webp)$/;
 
@@ -176,7 +182,8 @@ export async function readPaper(
   key: string,
 ): Promise<{ body: ReadableStream; type: ImageType; size: number }> {
   const client = requirePrivate();
-  if (!PAPER_RE.test(key) && !RECEIPT_RE.test(key)) throw new ApiError(404, "not_found", "Photo not found.");
+  if (!PAPER_RE.test(key) && !RECEIPT_RE.test(key) && !isPrivatePersonKey(key))
+    throw new ApiError(404, "not_found", "Photo not found.");
   try {
     const got = await client.send(new GetObjectCommand({ Bucket: env.S3_PRIVATE_BUCKET!, Key: key }));
     const type = got.ContentType as ImageType;
@@ -298,12 +305,77 @@ export async function createReceiptUpload(shopId: number, contentType: ImageType
   return { url: uploadUrl, fields, key };
 }
 
+// ── Photos a person sends, not a shop ────────────────────────
+
+/**
+ * <letter>/<tag>/<uuid>.<ext>. The tag comes from the person and what the photo is for, so only
+ * who uploaded a photo can attach it, and nobody can read a Telegram id, or that a review and a
+ * thing for sale are by the same person, from an address.
+ */
+export const PERSON_PHOTOS = {
+  thing: { letter: "t", open: true },
+  review: { letter: "r", open: true },
+  id: { letter: "i", open: false },
+  problem: { letter: "q", open: false },
+  /** The receipt of a paid place for a thing. */
+  fee: { letter: "f", open: false },
+} as const;
+export type PersonPhoto = keyof typeof PERSON_PHOTOS;
+const personKeyRe = (kind: PersonPhoto) =>
+  new RegExp(`^${PERSON_PHOTOS[kind].letter}/[0-9a-f]{16}/[0-9a-f-]{36}\\.(jpg|png|webp)$`);
+const THING_KEY_RE = personKeyRe("thing");
+export const PERSON_KEY_RE = Object.fromEntries(
+  (Object.keys(PERSON_PHOTOS) as PersonPhoto[]).map((k) => [k, personKeyRe(k)]),
+) as Record<PersonPhoto, RegExp>;
+const isPrivatePersonKey = (key: string) =>
+  (Object.keys(PERSON_PHOTOS) as PersonPhoto[]).some(
+    (k) => !PERSON_PHOTOS[k].open && PERSON_KEY_RE[k].test(key),
+  );
+
+export const personFolder = (kind: PersonPhoto, userId: number) =>
+  `${PERSON_PHOTOS[kind].letter}/${createHmac("sha256", env.SESSION_SECRET)
+    .update(`photo:${kind}:${userId}`)
+    .digest("hex")
+    .slice(0, 16)}/`;
+
+/** True if this person uploaded the key, for this use. */
+export const personKeyOk = (key: string, kind: PersonPhoto, userId: number) =>
+  PERSON_KEY_RE[kind].test(key) && key.startsWith(personFolder(kind, userId));
+
+/** A presigned POST for one photo by this person. */
+export async function createPersonUpload(userId: number, kind: PersonPhoto, contentType: ImageType) {
+  await requireOn("uploads");
+  const { open } = PERSON_PHOTOS[kind];
+  const client = open ? requireStorage() : requirePrivate();
+  const bucket = open ? env.S3_BUCKET! : env.S3_PRIVATE_BUCKET!;
+  const key = `${personFolder(kind, userId)}${randomUUID()}.${IMAGE_TYPES[contentType]}`;
+  const { url, fields } = await createPresignedPost(client, {
+    Bucket: bucket,
+    Key: key,
+    Conditions: [
+      ["content-length-range", 1, MAX_IMAGE_BYTES],
+      ["eq", "$Content-Type", contentType],
+    ],
+    Fields: {
+      "Content-Type": contentType,
+      "Cache-Control": open ? "public, max-age=31536000, immutable" : "private, no-store",
+    },
+    Expires: open ? 300 : 120,
+  });
+  const uploadUrl = !env.S3_UPLOAD_URL
+    ? url
+    : env.S3_FORCE_PATH_STYLE
+      ? `${env.S3_UPLOAD_URL}/${bucket}`
+      : env.S3_UPLOAD_URL;
+  return { url: uploadUrl, fields, key };
+}
+
 /**
  * Reads one shop photo from the public bucket (for the share card, which Telegram needs as JPEG).
  * Null when storage is off, the key isn't a shop photo, or the file is missing or too big.
  */
 export async function readPublicImage(key: string): Promise<Buffer | null> {
-  if (!s3 || !KEY_RE.test(key)) return null;
+  if (!s3 || !(KEY_RE.test(key) || THING_KEY_RE.test(key))) return null;
   try {
     const got = await s3.send(new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: key }));
     const size = got.ContentLength ?? 0;

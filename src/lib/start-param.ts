@@ -30,6 +30,9 @@
  *   manage_bole-mobile_deals | _earn   the shop's Deals day, its Share and earn
  *   admin_d12               the items sent for Deals day 12 (from the staff alert)
  *   alerts | alerts_12      the buyer's item alerts, or one of them (from an alert message)
+ *   thing_p8K3fQ            something a person sells without a shop; sell: the person's own ones
+ *   question_12             one question and its answers, for either side
+ *   admin_t12 | admin_c12   a thing to check, an order problem to look at (staff alerts)
  *
  * `_` separates the parts; shop codes never contain it. Opening a link grants nothing by
  * itself: the server checks who the person is on every request.
@@ -57,14 +60,26 @@ export type Entry =
         | "auctions"
         | "groups"
         | "deals"
-        | "earn";
+        | "earn"
+        | "problems";
       auctionId?: number;
     }
   | { kind: "auctions" }
   | { kind: "auction"; id: string; post?: number }
   | { kind: "group"; id: string }
   | { kind: "apply" }
-  | { kind: "admin"; requestId?: number; paymentId?: number; adId?: number; dealId?: number }
+  | {
+      kind: "admin";
+      requestId?: number;
+      paymentId?: number;
+      adId?: number;
+      dealId?: number;
+      thingId?: number;
+      problemId?: number;
+    }
+  | { kind: "thing"; thingId: string }
+  | { kind: "sell" }
+  | { kind: "question"; questionId: number }
   | { kind: "staffJoin"; token: string }
   | { kind: "join"; token: string }
   | { kind: "computer"; code: string }
@@ -109,6 +124,12 @@ const RESERVED = new Set([
   // Deals day and My earnings (services/deals.ts, earn.ts).
   "deals",
   "earnings",
+  // Selling without a shop, and questions.
+  "thing",
+  "things",
+  "sell",
+  "question",
+  "questions",
 ]);
 
 export function isValidShopCode(code: string): boolean {
@@ -137,6 +158,7 @@ export function parseStartParam(raw: string | undefined): Entry {
   }
   if (raw === "deals") return { kind: "deals" };
   if (raw === "earnings") return { kind: "earnings" };
+  if (raw === "sell") return { kind: "sell" };
 
   const parts = raw.split("_");
   if (parts[0] === "admin") {
@@ -148,6 +170,8 @@ export function parseStartParam(raw: string | undefined): Entry {
     if (p) return { kind: "admin", paymentId: Number(p[1]) };
     const d = parts.length === 2 ? /^d([1-9]\d{0,8})$/.exec(parts[1]!) : null;
     if (d) return { kind: "admin", dealId: Number(d[1]) };
+    const t = parts.length === 2 ? /^([tc])([1-9]\d{0,8})$/.exec(parts[1]!) : null;
+    if (t) return { kind: "admin", [t[1] === "t" ? "thingId" : "problemId"]: Number(t[2]) };
     const a = parts.length === 2 ? /^a([1-9]\d{0,8})$/.exec(parts[1]!) : null;
     return a ? { kind: "admin", adId: Number(a[1]) } : { kind: "unknown" };
   }
@@ -166,6 +190,11 @@ export function parseStartParam(raw: string | undefined): Entry {
       ? { kind: parts[0], id: parts[1]! }
       : { kind: "unknown" };
   }
+  // A shop that took the word before it was reserved keeps its own links ("thing", "thing_p…").
+  if (parts[0] === "thing" && parts.length === 2 && /^[A-Za-z0-9]{6}$/.test(parts[1]!))
+    return { kind: "thing", thingId: parts[1]! };
+  if (parts[0] === "question" && parts.length === 2 && /^[1-9]\d{0,8}$/.test(parts[1]!))
+    return { kind: "question", questionId: Number(parts[1]) };
   if (parts[0] === "pc") {
     return parts.length === 2 && /^[0-9a-f]{32}$/.test(parts[1]!)
       ? { kind: "computer", code: parts[1]! }
@@ -191,6 +220,7 @@ export function parseStartParam(raw: string | undefined): Entry {
     if (parts[2] === "deals") return { kind: "manage", code, page: "deals" };
     if (parts[2] === "earn") return { kind: "manage", code, page: "earn" };
     if (parts[2] === "day") return { kind: "manage", code, page: "day" };
+    if (parts[2] === "problems") return { kind: "manage", code, page: "problems" };
     if (parts[2] === "messages") return { kind: "manage", code, page: "messages" };
     if (parts[2] === "auctions") return { kind: "manage", code, page: "auctions" };
     if (parts[2] === "groups") return { kind: "manage", code, page: "groups" };
@@ -225,7 +255,7 @@ export function parseStartParam(raw: string | undefined): Entry {
  * Buttons inside Telegram keep the t.me links below, which open the app without a browser step.
  * A shop whose code is one of this server's own paths (made before it was reserved) keeps t.me.
  */
-const ROUTE_TAKEN = new Set(["health", "telegram", "about", "deals"]);
+const ROUTE_TAKEN = new Set(["health", "telegram", "about", "deals", "thing"]);
 export function shortHomeLink(base: string): string {
   return base;
 }
@@ -350,6 +380,26 @@ export function manageGroupsLink(bot: string, code: string): string {
 }
 export function alertsLink(bot: string, alertId?: number): string {
   return `https://t.me/${bot}?startapp=alerts${alertId ? `_${alertId}` : ""}`;
+}
+/** Something a person sells without a shop: its web page, and the app page behind it. */
+export const shortThingLink = (base: string, publicId: string) => `${base}/thing/${publicId}`;
+export function thingLink(bot: string, publicId: string): string {
+  return `https://t.me/${bot}?startapp=thing_${publicId}`;
+}
+export function sellLink(bot: string): string {
+  return `https://t.me/${bot}?startapp=sell`;
+}
+export function questionLink(bot: string, threadId: number): string {
+  return `https://t.me/${bot}?startapp=question_${threadId}`;
+}
+export function manageProblemsLink(bot: string, code: string): string {
+  return `https://t.me/${bot}?startapp=manage_${code}_problems`;
+}
+export function adminThingLink(bot: string, thingId: number): string {
+  return `https://t.me/${bot}?startapp=admin_t${thingId}`;
+}
+export function adminProblemLink(bot: string, problemId: number): string {
+  return `https://t.me/${bot}?startapp=admin_c${problemId}`;
 }
 export function computerLink(bot: string, code: string): string {
   return `https://t.me/${bot}?startapp=pc_${code}`;

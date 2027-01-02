@@ -21,11 +21,15 @@ import { both } from "../lib/say";
 import { orderLink } from "../lib/start-param";
 import { DELETED_NAME, sinceForgotten } from "./account";
 import { queueMessage } from "./queue";
+import { mediaUrl, objectExists, personKeyOk } from "./storage";
 import { isOn, requireOn } from "./switches";
 
 /** A delivered order may be reviewed for this long. */
 export const REVIEW_DAYS = 90;
+export const MAX_REVIEW_PHOTOS = 3;
 const PAGE = 20;
+
+const photoUrls = (keys: string[]) => keys.flatMap((k) => mediaUrl(k) ?? []);
 
 const clean = (v: string | null | undefined, max: number) => {
   const s = (v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -142,7 +146,14 @@ export function canReview(order: ReviewableOrder, has: boolean, now = new Date()
 export async function reviewForOrder(orderId: number) {
   const [r] = await db.select().from(reviews).where(eq(reviews.orderId, orderId));
   return r
-    ? { rating: r.rating, body: r.body, reply: r.reply, createdAt: r.createdAt, hidden: r.hiddenAt !== null }
+    ? {
+        rating: r.rating,
+        body: r.body,
+        photos: photoUrls(r.photos),
+        reply: r.reply,
+        createdAt: r.createdAt,
+        hidden: r.hiddenAt !== null,
+      }
     : null;
 }
 
@@ -150,12 +161,20 @@ export async function createReview(
   shopId: ShopId,
   buyerId: number,
   orderPublicId: string,
-  input: { rating: number; body?: string | null },
+  input: { rating: number; body?: string | null; photos?: string[] },
 ) {
   await requireOn("reviews");
   if (!Number.isInteger(input.rating) || input.rating < 1 || input.rating > 5)
     throw new ApiError(422, "validation_failed", "Choose 1 to 5 stars.", { rating: "Invalid" });
   const body = clean(input.body, 1000);
+  const photos = [...new Set(input.photos ?? [])];
+  if (photos.length > MAX_REVIEW_PHOTOS)
+    throw new ApiError(422, "validation_failed", "Add up to 3 photos.", { photos: "Too many" });
+  for (const key of photos)
+    if (!personKeyOk(key, "review", buyerId) || !(await objectExists(key)))
+      throw new ApiError(422, "validation_failed", "A photo didn't arrive. Add it again.", {
+        photos: "Missing",
+      });
   return db.transaction(async (tx) => {
     const [order] = await tx
       .select()
@@ -196,7 +215,7 @@ export async function createReview(
     if (shop?.deletedAt) throw new ApiError(409, "conflict", "This shop was deleted.");
     const [row] = await tx
       .insert(reviews)
-      .values({ shopId: order.shopId, orderId: order.id, buyerId, rating: input.rating, body })
+      .values({ shopId: order.shopId, orderId: order.id, buyerId, rating: input.rating, body, photos })
       .returning();
     await bump(tx, order.shopId, input.rating, 1);
     return row!;
@@ -211,6 +230,7 @@ function publicView(
     id: r.id,
     rating: r.rating,
     body: r.body,
+    photos: photoUrls(r.photos),
     // Written before the buyer deleted their account: never shown under their new name.
     name:
       u.forgottenAt && r.createdAt <= u.forgottenAt ? DELETED_NAME : reviewerName(u.firstName, u.lastName),
@@ -253,6 +273,66 @@ export async function shopReviews(shopId: ShopId, after?: number) {
     reviews: page.map((x) => publicView(x.r, x)),
     nextAfter: rows.length > PAGE ? page[page.length - 1]!.r.id : null,
   };
+}
+
+/** Shown reviews of orders that had this item, as a row of ids. */
+const ofItem = (productId: number) => sql`${reviews.hiddenAt} is null and ${reviews.orderId} in (
+  select oi.order_id from order_items oi join variants v on v.id = oi.variant_id
+  where v.product_id = ${productId})`;
+
+/** An item's own stars: from orders that had it. Null without any. */
+export async function itemRating(shopId: ShopId, productId: number) {
+  if (!(await isOn("reviews"))) return null;
+  const [r] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      total: sql<number>`coalesce(sum(${reviews.rating}), 0)::int`,
+    })
+    .from(reviews)
+    .where(inShop(reviews.shopId, shopId, ofItem(productId)));
+  return r?.count ? ratingOf({ ratingCount: r.count, ratingTotal: r.total }) : null;
+}
+
+/** Shown reviews of orders that had this item, newest first. */
+export async function itemReviews(shopId: ShopId, productId: number, after?: number) {
+  const rows = await db
+    .select({
+      r: reviews,
+      firstName: users.firstName,
+      lastName: users.lastName,
+      forgottenAt: users.forgottenAt,
+    })
+    .from(reviews)
+    .innerJoin(users, eq(users.id, reviews.buyerId))
+    .where(inShop(reviews.shopId, shopId, ofItem(productId), after ? lt(reviews.id, after) : undefined))
+    .orderBy(desc(reviews.id))
+    .limit(PAGE + 1);
+  const page = rows.slice(0, PAGE);
+  return {
+    ...((await itemRating(shopId, productId)) ?? { count: 0, average: null }),
+    reviews: page.map((x) => publicView(x.r, x)),
+    nextAfter: rows.length > PAGE ? page[page.length - 1]!.r.id : null,
+  };
+}
+
+/** The account is being deleted: its reviews stay, their photos go. Keys to remove after the commit. */
+export async function forgetReviewPhotos(tx: Tx, userId: number): Promise<string[]> {
+  const rows = await tx
+    .select({ id: reviews.id, photos: reviews.photos })
+    .from(reviews)
+    .where(and(eq(reviews.buyerId, userId), sql`cardinality(${reviews.photos}) > 0`))
+    .for("update");
+  if (rows.length)
+    await tx
+      .update(reviews)
+      .set({ photos: [] })
+      .where(
+        inArray(
+          reviews.id,
+          rows.map((r) => r.id),
+        ),
+      );
+  return rows.flatMap((r) => r.photos);
 }
 
 /** For the shop's team: every shown review with its order number, newest first. */

@@ -11,6 +11,8 @@ import { groupSweep } from "../services/groups";
 import { savedSweep } from "../services/saved";
 import { cleanDeals, tellStarted } from "../services/deals";
 import { cleanEarn, earnSweep } from "../services/earn";
+import { cleanIds } from "../services/id-check";
+import { cleanThings, thingsSweep } from "../services/things";
 
 type Step = { name: string; run: (stop: () => boolean) => Promise<unknown> };
 
@@ -22,6 +24,7 @@ const STEPS: Step[] = [
   { name: "saved", run: () => savedSweep() },
   { name: "deals", run: () => tellStarted() },
   { name: "earn", run: () => earnSweep() },
+  { name: "things", run: thingsSweep },
 ];
 
 export async function marketSweep(stop: () => boolean = () => false): Promise<void> {
@@ -41,4 +44,6 @@ export async function cleanMarket(): Promise<void> {
   await cleanAuctions();
   await cleanDeals();
   await cleanEarn();
+  await cleanIds();
+  await cleanThings();
 }

@@ -739,3 +739,242 @@ export const groupMembers = pgTable(
     check("group_members_status", sql`${t.status} in ('in', 'ordering', 'ordered', 'failed', 'out')`),
   ],
 );
+
+// ── Sell one thing (services/things.ts, services/id-check.ts) ─
+
+/** unpaid: waits for its fee. declined: the team said no, or took it down; it can be changed and sent again. */
+export const THING_STATUSES = ["unpaid", "waiting", "live", "declined", "ended", "sold", "removed"] as const;
+export type ThingStatus = (typeof THING_STATUSES)[number];
+export const CONDITIONS = ["new", "like_new", "good", "used", "parts"] as const;
+export type Condition = (typeof CONDITIONS)[number];
+
+/** Something a person sells themselves, without a shop. */
+export const things = pgTable(
+  "things",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    /** In links: thing_Ab3dE9. */
+    publicId: varchar({ length: 6 }).notNull().unique(),
+    sellerId: person()
+      .notNull()
+      .references(() => users.id),
+    /** The checked number when it was sent: three free things are counted by it too. */
+    phone: varchar({ length: 16 }),
+    name: varchar({ length: 80 }).notNull(),
+    description: varchar({ length: 1000 }),
+    priceSantim: santim().notNull(),
+    /** The price can be discussed. */
+    talks: boolean().notNull().default(false),
+    /** A search category (lib/find-words.ts CATEGORIES). */
+    category: varchar({ length: 24 }).notNull(),
+    condition: varchar({ length: 8 }).$type<Condition>().notNull(),
+    /** A known area's key (AREAS), or as typed. */
+    area: varchar({ length: 40 }).notNull(),
+    showPhone: boolean().notNull().default(false),
+    searchText: text().notNull().default(""),
+    status: varchar({ length: 8 }).$type<ThingStatus>().notNull(),
+    /** Why the team said no. */
+    note: varchar({ length: 300 }),
+    /** In a paid place, so it isn't one of the free ones. */
+    extra: boolean().notNull().default(false),
+    /** The team approved what it says now, and at which price. */
+    ok: boolean().notNull().default(false),
+    okPriceSantim: santim(),
+    /** People who opened it. */
+    opened: integer().notNull().default(0),
+    /** When its photos were compared with other people's. */
+    comparedAt: ts(),
+    sentAt: createdAt(),
+    decidedBy: person().references(() => users.id),
+    decidedAt: ts(),
+    endsAt: ts(),
+    /** "Is it still for sale?" was sent for this end. */
+    askedAt: ts(),
+    /** Made by the app once per form: sent twice, saved once. */
+    clientKey: varchar({ length: 40 }),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("things_client_key").on(t.sellerId, t.clientKey),
+    index("things_seller_idx").on(t.sellerId, t.id),
+    index("things_phone_idx").on(t.phone),
+    index("things_status_idx").on(t.status, t.id),
+    index("things_live_idx")
+      .on(t.endsAt)
+      .where(sql`${t.status} = 'live'`),
+    check("things_price", sql`${t.priceSantim} > 0`),
+    check(
+      "things_status",
+      sql`${t.status} in ('unpaid', 'waiting', 'live', 'declined', 'ended', 'sold', 'removed')`,
+    ),
+    check("things_condition", sql`${t.condition} in ('new', 'like_new', 'good', 'used', 'parts')`),
+    check("things_live_end", sql`${t.status} <> 'live' or ${t.endsAt} is not null`),
+  ],
+);
+
+/** A thing's photos, and what each looks like in 128 bits, to find one used before by someone else. */
+export const thingPhotos = pgTable(
+  "thing_photos",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    thingId: integer()
+      .notNull()
+      .references(() => things.id, { onDelete: "cascade" }),
+    /** Null once the photo is gone; what it looked like stays. */
+    key: varchar({ length: 120 }).unique(),
+    sort: smallint().notNull().default(0),
+    across: bigint({ mode: "bigint" }),
+    down: bigint({ mode: "bigint" }),
+  },
+  (t) => [index("thing_photos_thing_idx").on(t.thingId, t.sort)],
+);
+
+export const ID_KINDS = ["kebele", "fayda", "passport"] as const;
+export type IdKind = (typeof ID_KINDS)[number];
+/** ask: the team needs another photo. */
+export type IdStatus = "waiting" | "approved" | "ask" | "declined";
+
+/** Who a person selling without a shop is: one row per person, seen only by those who check it. */
+export const idChecks = pgTable(
+  "id_checks",
+  {
+    userId: person()
+      .primaryKey()
+      .references(() => users.id),
+    /** The number it was checked with: another number is asked again. */
+    phone: varchar({ length: 16 }),
+    kind: varchar({ length: 8 }).$type<IdKind>().notNull(),
+    /** Private bucket, i/…. Null once it was removed: "checked on <date>" stays. */
+    photoKey: varchar({ length: 120 }).unique(),
+    status: varchar({ length: 8 }).$type<IdStatus>().notNull().default("waiting"),
+    note: varchar({ length: 300 }),
+    sentAt: createdAt(),
+    decidedBy: person().references(() => users.id),
+    decidedAt: ts(),
+  },
+  (t) => [
+    index("id_checks_status_idx").on(t.status, t.sentAt),
+    index("id_checks_phone_idx").on(t.phone),
+    check("id_checks_kind", sql`${t.kind} in ('kebele', 'fayda', 'passport')`),
+    check("id_checks_status", sql`${t.status} in ('waiting', 'approved', 'ask', 'declined')`),
+  ],
+);
+
+// ── Questions (services/questions.ts) ────────────────────────
+
+export const QUESTION_KINDS = ["item", "thing", "auction"] as const;
+export type QuestionKind = (typeof QUESTION_KINDS)[number];
+
+/** One buyer writing to a shop or a person about one item, thing or auction. */
+export const questionThreads = pgTable(
+  "question_threads",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    kind: varchar({ length: 8 }).$type<QuestionKind>().notNull(),
+    /** products.id, things.id or auctions.id. */
+    targetId: integer().notNull(),
+    buyerId: person()
+      .notNull()
+      .references(() => users.id),
+    /** The other side: a shop, or a person. */
+    shopId: integer().references(() => shops.id),
+    sellerId: person().references(() => users.id),
+    /** The buyer wrote last: an answer is waited for. */
+    waiting: boolean().notNull().default(true),
+    /** Since when one side has something new to read; null when it has read everything. */
+    newForBuyer: ts(),
+    newForSeller: ts(),
+    lastAt: createdAt(),
+    /** One side ended it: nobody can write any more. */
+    stoppedAt: ts(),
+    stoppedBy: varchar({ length: 6 }).$type<"buyer" | "seller">(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("question_threads_once").on(t.kind, t.targetId, t.buyerId),
+    index("question_threads_shop_idx").on(t.shopId, t.lastAt),
+    index("question_threads_seller_idx").on(t.sellerId, t.lastAt),
+    index("question_threads_buyer_idx").on(t.buyerId, t.lastAt),
+    check("question_threads_kind", sql`${t.kind} in ('item', 'thing', 'auction')`),
+    check("question_threads_side", sql`num_nonnulls(${t.shopId}, ${t.sellerId}) = 1`),
+  ],
+);
+
+export const questionMessages = pgTable(
+  "question_messages",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    threadId: integer()
+      .notNull()
+      .references(() => questionThreads.id, { onDelete: "cascade" }),
+    /** Which side wrote it. */
+    side: varchar({ length: 6 }).$type<"buyer" | "seller">().notNull(),
+    authorId: person()
+      .notNull()
+      .references(() => users.id),
+    body: varchar({ length: 500 }).notNull(),
+    /** On an answer the shop shows on the item's page: the question it answers. */
+    publicFor: integer(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("question_messages_thread_idx").on(t.threadId, t.id),
+    index("question_messages_author_idx").on(t.authorId),
+    index("question_messages_public_idx")
+      .on(t.threadId)
+      .where(sql`${t.publicFor} is not null`),
+    check("question_messages_side", sql`${t.side} in ('buyer', 'seller')`),
+  ],
+);
+
+// ── "Problem with my order" (services/order-problems.ts) ─────
+
+export const PROBLEM_REASONS = ["wrong", "broken", "missing", "other"] as const;
+export type ProblemReason = (typeof PROBLEM_REASONS)[number];
+/** What the shop will do. Yene Store moves no money. */
+export const PROBLEM_ANSWERS = ["replace", "refund", "explain"] as const;
+export type ProblemAnswer = (typeof PROBLEM_ANSWERS)[number];
+export type ProblemStatus = "open" | "answered" | "team" | "solved" | "closed";
+
+/** One per order. open → answered → solved by the buyer, or the team looks (team) and closes it. */
+export const orderProblems = pgTable(
+  "order_problems",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    shopId: integer().notNull(),
+    orderId: integer().notNull().unique(),
+    buyerId: person()
+      .notNull()
+      .references(() => users.id),
+    reason: varchar({ length: 8 }).$type<ProblemReason>().notNull(),
+    body: varchar({ length: 1000 }),
+    /** Private bucket, q/…: seen by the buyer, the shop and the team. */
+    photos: text().array().notNull().default([]),
+    status: varchar({ length: 8 }).$type<ProblemStatus>().notNull().default("open"),
+    answer: varchar({ length: 8 }).$type<ProblemAnswer>(),
+    answerNote: varchar({ length: 500 }),
+    answeredBy: person().references(() => users.id),
+    answeredAt: ts(),
+    /** The buyer asked Yene Store to look. */
+    teamAt: ts(),
+    outcome: varchar({ length: 500 }),
+    closedBy: person().references(() => users.id),
+    closedAt: ts(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "order_problems_order_fk",
+      columns: [t.shopId, t.orderId],
+      foreignColumns: [orders.shopId, orders.id],
+    }),
+    index("order_problems_shop_idx").on(t.shopId, t.status, t.id),
+    index("order_problems_status_idx").on(t.status, t.id),
+    index("order_problems_buyer_idx").on(t.buyerId),
+    index("order_problems_photos_idx").using("gin", t.photos),
+    check("order_problems_reason", sql`${t.reason} in ('wrong', 'broken', 'missing', 'other')`),
+    check("order_problems_answer", sql`${t.answer} in ('replace', 'refund', 'explain')`),
+    check("order_problems_status", sql`${t.status} in ('open', 'answered', 'team', 'solved', 'closed')`),
+  ],
+);

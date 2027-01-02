@@ -29,3 +29,16 @@ export const idParam = (c: Context, name = "id", what = "This page wasn't found.
   if (!n.success) throw new ApiError(404, "not_found", what);
   return n.data;
 };
+
+/** A private photo passed through for those who may see it. Never cached anywhere. */
+export function paperResponse(paper: { body: ReadableStream; type: string; size: number }) {
+  return new Response(paper.body, {
+    headers: {
+      "Content-Type": paper.type,
+      "Content-Length": String(paper.size),
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Disposition": "inline",
+    },
+  });
+}

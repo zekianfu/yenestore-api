@@ -18,9 +18,18 @@ import { formatEtb } from "../lib/money";
 import { rateLimit } from "../lib/rate-limit";
 import { etbAm, momentBoth } from "../lib/say";
 import { YENE_CARD_JPEG } from "../lib/share-card";
-import { auctionLink, groupLink, homeLink, productLink, sharedLink, shopLink } from "../lib/start-param";
+import {
+  auctionLink,
+  groupLink,
+  homeLink,
+  productLink,
+  sharedLink,
+  shopLink,
+  thingLink,
+} from "../lib/start-param";
 import { pricedNow } from "./prices";
 import { readPublicImage } from "./storage";
+import { coverOf, shownThing } from "./things";
 
 export type ShareTarget =
   | { kind: "market" }
@@ -29,7 +38,8 @@ export type ShareTarget =
   | { kind: "product"; code: string; productId: string; sharer?: string }
   /** People buying an item together, and an auction (2 Jan 2027). */
   | { kind: "group"; id: string }
-  | { kind: "auction"; id: string };
+  | { kind: "auction"; id: string }
+  | { kind: "thing"; thingId: string };
 
 type Lang = "en" | "am";
 
@@ -88,7 +98,7 @@ const tag = (key: string | null) =>
     .slice(0, 10);
 
 /** The JPEG share picture's address: also the web pages' preview picture (routes/short.ts). */
-export const shareImageUrl = (kind: "y" | "s" | "p", id: string, key: string | null) =>
+export const shareImageUrl = (kind: "y" | "s" | "p" | "t", id: string, key: string | null) =>
   `${env.PUBLIC_API_URL}/v1/share/img/${kind}/${encodeURIComponent(id)}.jpg?v=${tag(key)}`;
 
 const WORDS = {
@@ -96,6 +106,7 @@ const WORDS = {
   openShop: { en: "Open the shop", am: "ሱቁን ክፈት" },
   openYene: { en: "Open Yene Store", am: "የኔ ስቶርን ክፈት" },
   from: { en: "from", am: "ከ" },
+  person: { en: "Sold by a person, not a shop", am: "የሚሸጠው ሱቅ ሳይሆን ሰው ነው" },
   market: {
     en: "Yene Store · Breaking the limits\nShops in Telegram: order, pay on delivery.",
     am: "የኔ ስቶር · ገደቡን መስበር\nሱቆች በቴሌግራም፦ ይዘዙ፣ ሲደርስ ይክፈሉ።",
@@ -181,6 +192,16 @@ export async function shareResult(target: ShareTarget, lang: Lang): Promise<Inli
     );
   }
 
+  if (target.kind === "thing") {
+    const t = await shownThing(target.thingId);
+    if (!t) throw new ApiError(404, "not_found", "This isn't for sale any more.");
+    return card(
+      shareImageUrl("t", t.publicId, await coverOf(t.id)),
+      [t.name, formatEtb(t.priceSantim), WORDS.person[lang]].join("\n"),
+      WORDS.open[lang],
+      thingLink(bot, t.publicId),
+    );
+  }
   const shop = await openShop(target.code);
   if (!shop) throw new ApiError(404, "not_found", "Shop not found.");
   if (target.kind === "shop") {
@@ -379,6 +400,11 @@ export async function shareImage(
       if (photo) keys.push(photo);
       if (row.logo) keys.push(row.logo);
     }
+  }
+  if (kind === "t") {
+    const t = await shownThing(id);
+    const photo = t && (await coverOf(t.id));
+    if (photo) keys.push(photo);
   }
   for (const key of keys) {
     const jpeg = await jpegOf(key, address);

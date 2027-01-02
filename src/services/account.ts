@@ -45,7 +45,12 @@ import {
 } from "../db/schema";
 import { ApiError } from "../lib/errors";
 import { log } from "../lib/logger";
-import { deletePapers } from "./storage";
+import { forgetId } from "./id-check";
+import { forgetProblems } from "./order-problems";
+import { forgetQuestions } from "./questions";
+import { forgetReviewPhotos } from "./reviews";
+import { deleteObjects, deletePapers } from "./storage";
+import { forgetThings } from "./things";
 
 export const DELETED_NAME = "Deleted user";
 
@@ -55,7 +60,7 @@ export const sinceForgotten = (buyerId: number) =>
 const IN_PROGRESS = ["new", "confirmed", "out_for_delivery", "ready_for_pickup"] as const;
 
 export async function deleteAccount(userId: number): Promise<void> {
-  const papers = await db.transaction(async (tx) => {
+  const { papers, photos } = await db.transaction(async (tx) => {
     // "No key update": still waits for a checkout or team join of theirs, but not for rows that
     // merely point at them (blocks, reviews, payments), which would deadlock with a full lock.
     const [u] = await tx.select().from(users).where(eq(users.id, userId)).for("no key update");
@@ -226,15 +231,16 @@ export async function deleteAccount(userId: number): Promise<void> {
         ),
       );
     // Receipts the kept payments pointed at (b/<shop>/… plan receipts are the shop's, not theirs).
+    const own = sql`${payments.kind}::text in ('opening', 'thing')`;
     const oldReceipts = await tx
       .select({ key: payments.receiptKey })
       .from(payments)
-      .where(and(eq(payments.submittedBy, userId), eq(payments.kind, "opening")));
+      .where(and(eq(payments.submittedBy, userId), own));
     files.push(...oldReceipts.map((r) => r.key).filter((k): k is string => !!k));
     await tx
       .update(payments)
       .set({ receiptKey: null, updatedAt: sql`now()` })
-      .where(and(eq(payments.submittedBy, userId), eq(payments.kind, "opening")));
+      .where(and(eq(payments.submittedBy, userId), own));
 
     const teams = await tx
       .delete(shopMembers)
@@ -257,6 +263,11 @@ export async function deleteAccount(userId: number): Promise<void> {
     await tx.delete(savedItems).where(eq(savedItems.userId, userId));
     await tx.delete(dealReminders).where(eq(dealReminders.userId, userId));
     await forgetInEarn(tx, userId);
+    // What they sold, asked, and told about an order, with every photo they sent for it.
+    files.push(...(await forgetId(tx, userId)));
+    const open = [...(await forgetThings(tx, userId)), ...(await forgetReviewPhotos(tx, userId))];
+    await forgetQuestions(tx, userId);
+    files.push(...(await forgetProblems(tx, userId)));
 
     const mine = sql`(select id from ${orders} where buyer_id = ${userId})`;
     const joins = sql`(select id from shop_invites where used_by = ${userId})`;
@@ -321,8 +332,9 @@ export async function deleteAccount(userId: number): Promise<void> {
       target: `user:${userId}`,
       data: { applications: apps.length, teams: teams.map((t) => t.shopId) },
     });
-    return files;
+    return { papers: files, photos: open };
   });
   // After the commit. If this fails, the hourly cleaner removes papers no row uses.
   if (papers.length > 0) await deletePapers(papers).catch((err) => log.warn("papers not deleted", { err }));
+  if (photos.length > 0) await deleteObjects(photos).catch((err) => log.warn("photos not deleted", { err }));
 }

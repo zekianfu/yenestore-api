@@ -6,20 +6,34 @@
  * - Platform staff read them on the admin Reports page. Any staff member may close a report with a
  *   short outcome. Moderators (super admin, support) may also hide a reported item: the shop can't
  *   show it again until staff allow it. Pausing a shop stays on the shop page (super admin only).
+ * - Something a person sells without a shop, and a conversation about an item, can be reported too:
+ *   those have no shop in the report.
  * - Every staff action is recorded in the audit log.
  */
 import { and, count, desc, eq, lt, sql } from "drizzle-orm";
 import { db, type Tx } from "../db";
 import { refuseOwnShop } from "./own-shop";
-import { REPORT_REASONS, auditLog, products, reports, shopMembers, shops, users } from "../db/schema";
+import {
+  REPORT_REASONS,
+  auditLog,
+  products,
+  questionThreads,
+  reports,
+  shopMembers,
+  shops,
+  things,
+  users,
+} from "../db/schema";
 import { inShop } from "../db/scope";
 import { ApiError } from "../lib/errors";
 import { both } from "../lib/say";
 import { cutText } from "../lib/text";
 import { DELETED_NAME } from "./account";
+import { partiesOf, threadForStaff } from "./questions";
 import { queueMessage } from "./queue";
 import { shortName } from "./reviews";
 import { resolveVisibleShop } from "./shops";
+import { shownThing } from "./things";
 
 export type ReportReason = (typeof REPORT_REASONS)[number];
 const PAGE = 30;
@@ -67,10 +81,45 @@ export async function createReport(
   return { already: inserted.length === 0 };
 }
 
+/** Something a person sells without a shop. */
+export async function reportThing(
+  userId: number,
+  publicId: string,
+  reason: ReportReason,
+  note: string | null | undefined,
+) {
+  const t = await shownThing(publicId);
+  if (!t) throw new ApiError(404, "not_found", "This isn't for sale any more.");
+  if (t.sellerId === userId) throw new ApiError(403, "forbidden", "This is yours. You can't report it.");
+  return send({ reporterId: userId, thingId: t.id, reason, note: clean(note, 500) });
+}
+
+/** A conversation, by one of its two sides. Only then does the team read it. */
+export async function reportThread(
+  userId: number,
+  threadId: number,
+  reason: ReportReason,
+  note: string | null | undefined,
+) {
+  await partiesOf(threadId, userId);
+  return send({ reporterId: userId, threadId, reason, note: clean(note, 500) });
+}
+
+async function send(values: typeof reports.$inferInsert): Promise<{ already: boolean }> {
+  const inserted = await db
+    .insert(reports)
+    .values(values)
+    .onConflictDoNothing()
+    .returning({ id: reports.id });
+  return { already: inserted.length === 0 };
+}
+
 const same = sql<number>`(
   select count(*)::int from ${reports} r2
-  where r2.status = 'open' and r2.shop_id = ${reports.shopId}
+  where r2.status = 'open' and r2.shop_id is not distinct from ${reports.shopId}
     and r2.product_id is not distinct from ${reports.productId}
+    and r2.thing_id is not distinct from ${reports.thingId}
+    and r2.thread_id is not distinct from ${reports.threadId}
 )`;
 
 function rowsQuery() {
@@ -86,13 +135,16 @@ function rowsQuery() {
       productHiddenAt: products.platformHiddenAt,
       productHiddenReason: products.platformHiddenReason,
       productDeletedAt: products.deletedAt,
+      thingName: things.name,
+      thingStatus: things.status,
       reporterFirst: users.firstName,
       reporterLast: users.lastName,
       reporterForgotten: users.forgottenAt,
       openOnSame: same,
     })
     .from(reports)
-    .innerJoin(shops, eq(shops.id, reports.shopId))
+    .leftJoin(shops, eq(shops.id, reports.shopId))
+    .leftJoin(things, eq(things.id, reports.thingId))
     .innerJoin(users, eq(users.id, reports.reporterId))
     .leftJoin(products, and(eq(products.shopId, reports.shopId), eq(products.id, reports.productId)));
 }
@@ -114,7 +166,13 @@ function view(x: Row) {
         ? DELETED_NAME
         : shortName(x.reporterFirst, x.reporterLast),
     openOnSame: x.openOnSame,
-    shop: { id: x.r.shopId, name: x.shopName, code: x.shopCode, status: x.shopStatus },
+    shop:
+      x.r.shopId === null
+        ? null
+        : { id: x.r.shopId, name: x.shopName ?? "", code: x.shopCode ?? "", status: x.shopStatus },
+    thing: x.r.thingId === null ? null : { id: x.r.thingId, name: x.thingName ?? "", status: x.thingStatus },
+    /** About a conversation (also one that was deleted since). Its words are on the report's own page. */
+    talk: x.r.shopId === null && x.r.thingId === null,
     product:
       x.r.productId === null
         ? null
@@ -148,26 +206,47 @@ export async function openReportCount(): Promise<number> {
 export async function getReport(id: number) {
   const [row] = await rowsQuery().where(eq(reports.id, id));
   if (!row) throw new ApiError(404, "not_found", "Report not found.");
-  return view(row);
+  return { ...view(row), thread: row.r.threadId ? await threadForStaff(row.r.threadId) : null };
 }
 
-/** Closes one report with what was done (or "nothing wrong"). */
 /** Not about a shop the staff member works or worked for, and not a report they sent themselves. */
-async function refuseOwnReport(tx: Tx, r: { shopId: number; reporterId: number | null }, staffId: number) {
+async function refuseOwnReport(
+  tx: Tx,
+  r: Pick<typeof reports.$inferSelect, "shopId" | "reporterId" | "thingId" | "threadId">,
+  staffId: number,
+) {
+  const [own] = r.thingId
+    ? await tx.select({ id: things.sellerId }).from(things).where(eq(things.id, r.thingId))
+    : [];
+  const [talk] = r.threadId
+    ? await tx
+        .select({
+          buyer: questionThreads.buyerId,
+          seller: questionThreads.sellerId,
+          shopId: questionThreads.shopId,
+        })
+        .from(questionThreads)
+        .where(eq(questionThreads.id, r.threadId))
+    : [];
+  if (own?.id === staffId || talk?.buyer === staffId || talk?.seller === staffId)
+    throw new ApiError(403, "forbidden", "Another person must decide about you.");
   if (r.reporterId === staffId)
     throw new ApiError(
       403,
       "forbidden",
       "Another staff member must handle reports about a shop you work or worked for, or that you sent.",
     );
+  const shopId = r.shopId ?? talk?.shopId;
+  if (!shopId) return;
   await refuseOwnShop(
     tx,
-    r.shopId,
+    shopId,
     staffId,
     "Another staff member must handle reports about a shop you work or worked for, or that you sent.",
   );
 }
 
+/** Closes one report with what was done (or "nothing wrong"). */
 export async function closeReport(id: number, staffId: number, outcome: string | undefined) {
   const why = clean(outcome, 300);
   if (!why || why.length < 3)
@@ -205,7 +284,8 @@ export async function hideReportedProduct(id: number, staffId: number, reason: s
     const [r] = await tx.select().from(reports).where(eq(reports.id, id));
     if (!r) throw new ApiError(404, "not_found", "Report not found.");
     await refuseOwnReport(tx, r, staffId);
-    if (r.productId === null) throw new ApiError(409, "conflict", "This report is about the whole shop.");
+    if (r.productId === null || r.shopId === null)
+      throw new ApiError(409, "conflict", "This report is about the whole shop.");
     const [p] = await tx
       .select()
       .from(products)

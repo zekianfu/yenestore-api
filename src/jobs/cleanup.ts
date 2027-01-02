@@ -7,6 +7,9 @@ import {
   deletePapers,
   listStored,
   PAPER_KEY_RE,
+  PERSON_KEY_RE,
+  PERSON_PHOTOS,
+  type PersonPhoto,
   PHOTO_KEY_RE,
   RECEIPT_KEY_RE,
 } from "../services/storage";
@@ -98,7 +101,17 @@ async function keysInFullAddresses(): Promise<Set<string>> {
  * Keys from this list that some row still uses. Every key names its shop or application
  * ("s/12/p/…", "a/7/licence/…"), so each one is looked up through that row's index.
  */
-type Folder = "photos" | "papers" | "receipts";
+type Folder = "photos" | "papers" | "receipts" | PersonPhoto;
+const isOpen = (f: Folder) => f === "photos" || (f in PERSON_PHOTOS && PERSON_PHOTOS[f as PersonPhoto].open);
+
+/** Photos sent by a person, not a shop: which row uses each, by the key itself (all are indexed). */
+const PERSON_USED: Record<PersonPhoto, ReturnType<typeof sql>> = {
+  thing: sql`exists (select 1 from thing_photos t where t.key = k)`,
+  review: sql`exists (select 1 from reviews r where r.photos @> array[k])`,
+  id: sql`exists (select 1 from id_checks i where i.photo_key = k)`,
+  problem: sql`exists (select 1 from order_problems q where q.photos @> array[k])`,
+  fee: sql`k in (select receipt_key from payments where thing_id is not null and receipt_key is not null)`,
+};
 
 async function usedKeys(folder: Folder, keys: string[], legacy: Set<string>) {
   const used = new Set(keys.filter((k) => legacy.has(k)));
@@ -107,6 +120,13 @@ async function usedKeys(folder: Folder, keys: string[], legacy: Set<string>) {
     keys.map((k) => sql`${k}`),
     sql`, `,
   );
+  if (folder in PERSON_USED) {
+    const mine = await db.execute<{ k: string }>(
+      sql`select k from unnest(array[${list}]::text[]) as k where ${PERSON_USED[folder as PersonPhoto]}`,
+    );
+    for (const r of mine) used.add(r.k);
+    return used;
+  }
   const rows =
     folder === "photos"
       ? await db.execute<{ k: string }>(sql`
@@ -157,7 +177,7 @@ async function sweep(
   let last: string | null = after;
   let removed = 0;
   for (let page = 0; page < MAX_PAGES && !stop(); page++) {
-    const { items, next } = await listStored(folder === "photos" ? "public" : "private", prefix, {
+    const { items, next } = await listStored(isOpen(folder) ? "public" : "private", prefix, {
       token,
       startAfter: after ?? undefined,
     });
@@ -173,7 +193,7 @@ async function sweep(
       unused = unused.filter((k) => !now2.has(k));
     }
     if (unused.length) {
-      await (folder === "photos" ? deleteObjects(unused) : deletePapers(unused));
+      await (isOpen(folder) ? deleteObjects(unused) : deletePapers(unused));
       removed += unused.length;
     }
     // The end of the folder: the next run starts again from the beginning.
@@ -188,7 +208,7 @@ type Lease = {
   photosAfter?: string | null;
   papersAfter?: string | null;
   receiptsAfter?: string | null;
-};
+} & { [K in `${PersonPhoto}After`]?: string | null };
 
 /** Takes this hour's turn, if no copy took it in the last 55 minutes. */
 async function takeTurn(): Promise<Lease | null> {
@@ -201,7 +221,7 @@ async function takeTurn(): Promise<Lease | null> {
   return rows[0]?.value ?? null;
 }
 
-async function saveCursor(field: "photosAfter" | "papersAfter" | "receiptsAfter", after: string | null) {
+async function saveCursor(field: Exclude<keyof Lease, "at">, after: string | null) {
   await db.execute(sql`
     update platform_settings set value = value || jsonb_build_object(${field}::text, ${after}::text)
     where key = ${LEASE_KEY}`);
@@ -244,6 +264,18 @@ export async function removeUnusedFiles(
     await saveCursor("receiptsAfter", r.after);
   } catch (err) {
     log.warn("receipt cleanup failed", { err });
+  }
+  for (const kind of Object.keys(PERSON_PHOTOS) as PersonPhoto[]) {
+    try {
+      const { letter, open } = PERSON_PHOTOS[kind];
+      const from = lease[`${kind}After`] ?? null;
+      const r = await sweep(kind, `${letter}/`, PERSON_KEY_RE[kind], from, new Set(), now, stop);
+      if (open) photos += r.removed;
+      else papers += r.removed;
+      await saveCursor(`${kind}After`, r.after);
+    } catch (err) {
+      log.warn("photo cleanup failed", { kind, err });
+    }
   }
   return { photos, papers };
 }

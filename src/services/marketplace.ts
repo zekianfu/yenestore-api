@@ -8,7 +8,18 @@
  */
 import { and, asc, desc, eq, ilike, inArray, ne, notInArray, sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
-import { orders, productPhotos, products, shops, variantStock, variants } from "../db/schema";
+import {
+  orderItems,
+  orderProblems,
+  orders,
+  productPhotos,
+  products,
+  reviews,
+  shops,
+  shopMembers,
+  variantStock,
+  variants,
+} from "../db/schema";
 import { inShop, type ShopId } from "../db/scope";
 import { ApiError } from "../lib/errors";
 import { normalizeSearch } from "../lib/text";
@@ -28,7 +39,8 @@ import { rowItemsOf } from "./orders";
 import { saleCols } from "./catalogue";
 import { pricedNow } from "./prices";
 import { sinceForgotten } from "./account";
-import { ratingOf } from "./reviews";
+import { canTell } from "./order-problems";
+import { canReview, ratingOf } from "./reviews";
 import { mediaUrl } from "./storage";
 import { isOn, requireOn } from "./switches";
 
@@ -393,15 +405,52 @@ export async function buyerOrdersEverywhere(buyerId: number) {
       totalSantim: orders.totalSantim,
       createdAt: orders.createdAt,
       shop: shopCols,
+      shopStatus: shops.status,
+      deleted: sql<boolean>`${shops.deletedAt} is not null`,
+      when: {
+        status: orders.status,
+        deliveredAt: orders.deliveredAt,
+        buyerReceivedAt: orders.buyerReceivedAt,
+        confirmedAt: orders.confirmedAt,
+        cancelledAt: orders.cancelledAt,
+      },
+      /** What the buyer told about this order, if anything (services/order-problems.ts). */
+      problem: orderProblems.status,
+      reviewed: sql<boolean>`exists (select 1 from ${reviews} where ${reviews.orderId} = ${orders.id})`,
+      works: sql<boolean>`exists (select 1 from ${shopMembers}
+        where ${shopMembers.shopId} = ${orders.shopId} and ${shopMembers.userId} = ${buyerId})`,
+      /** The first item, while it is still for sale: what a question to the shop is about. */
+      askAbout: sql<string | null>`(select p.public_id from ${orderItems} i
+        join ${variants} v on v.shop_id = i.shop_id and v.id = i.variant_id
+        join ${products} p on p.shop_id = v.shop_id and p.id = v.product_id and p.status = 'active'
+        where i.shop_id = ${orders.shopId} and i.order_id = ${orders.id} order by i.id limit 1)`,
     })
     .from(orders)
     .innerJoin(shops, eq(shops.id, orders.shopId))
+    .leftJoin(orderProblems, eq(orderProblems.orderId, orders.id))
     .where(and(eq(orders.buyerId, buyerId), sinceForgotten(buyerId)))
     .orderBy(desc(orders.createdAt))
     .limit(50);
   // Each row shows what was ordered: the first item with its photo.
-  const [items, seals] = await Promise.all([rowItemsOf(rows.map((o) => o.id)), isOn("verified")]);
+  const [items, seals, reviewsOn, questionsOn] = await Promise.all([
+    rowItemsOf(rows.map((o) => o.id)),
+    isOn("verified"),
+    isOn("reviews"),
+    isOn("questions"),
+  ]);
   return {
-    orders: rows.map(({ id, shop, ...o }) => ({ ...o, ...items(id), shop: shopCard(shop, seals) })),
+    orders: rows.map(({ id, shop, shopStatus, deleted, when, reviewed, works, askAbout, ...o }) => {
+      const open = shopStatus === "open" && !deleted;
+      return {
+        ...o,
+        ...items(id),
+        shop: shopCard(shop, seals),
+        // What the buyer can do from the list. Each is checked again when they do it.
+        canReview: reviewsOn && !deleted && !works && canReview(when, reviewed),
+        canTell: !deleted && o.problem === null && canTell(when),
+        canOrderAgain: open && ["delivered", "cancelled"].includes(o.status),
+        askAbout: questionsOn && open && !works ? askAbout : null,
+      };
+    }),
   };
 }

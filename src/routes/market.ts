@@ -21,11 +21,13 @@ import { auctionRoutes } from "./auctions";
 import { buy } from "./buy";
 import { deals } from "./deals";
 import { body, idParam, positiveInt } from "./helpers";
+import { sell } from "./sell";
 
 export const market = new Hono<AuthEnv>();
 market.route("/", auctionRoutes);
 market.route("/", deals);
 market.route("/", buy);
+market.route("/", sell);
 
 // ── Bans ─────────────────────────────────────────────────────
 

@@ -21,6 +21,8 @@ import {
   welcomeJoiner,
 } from "../services/channels";
 import { muteFromBot } from "../services/follows";
+import { answerFromReply, threadOfMark } from "../services/questions";
+import { answerFromBot } from "../services/things";
 import { languagesOf } from "../services/queue";
 import { changeStatus } from "../services/orders";
 import { roleIn, shopById } from "../services/shops";
@@ -37,6 +39,8 @@ import { alertFromBot, askedIn, chatAnswer, inlineAnswer } from "./find";
  *   a shop's own channel   being added, its rights, join requests, "Post this?" (services/channels.ts)
  *   words written to it    searched, and answered with the first items (bot/find.ts)
  *   @yenestorebot bag      the same in any chat, to pick an item and send it
+ *   Still for sale / Sold  buttons before a person's own thing ends (services/things.ts)
+ *   a reply to a question  goes to the other side (services/questions.ts)
  *   blocking the bot       marks the person unreachable
  * Sending is done by the job runner from the outbox, never directly from here.
  */
@@ -314,6 +318,42 @@ export function createBot(token = env.TELEGRAM_BOT_TOKEN) {
     } catch (err) {
       log.error("mute button failed", { err });
       await ctx.answerCallbackQuery({ text: pick(WENT_WRONG, lang), show_alert: true });
+    }
+  });
+
+  // "Still for sale" / "Sold" under "is it still for sale?" (services/things.ts).
+  bot.callbackQuery(/^(tk|ts):(\d{1,9})$/, async (ctx) => {
+    const lang = await langFor(ctx.from.id);
+    try {
+      const text = await answerFromBot(ctx.from.id, Number(ctx.match![2]), ctx.match![1] === "ts");
+      if (!text) {
+        await ctx.answerCallbackQuery({ text: pick(NOT_AVAILABLE, lang), show_alert: true });
+        return;
+      }
+      await ctx.answerCallbackQuery({ text: pick(text, lang) });
+      await ctx.editMessageReplyMarkup({
+        reply_markup: new InlineKeyboard().text(pick(text, lang), "noop"),
+      });
+    } catch (err) {
+      // A plain refusal (no free place, banned) is told as it is.
+      const why = err instanceof ApiError ? errorIn(lang, err.message) : pick(WENT_WRONG, lang);
+      if (!(err instanceof ApiError)) log.error("thing button failed", { err });
+      await ctx.answerCallbackQuery({ text: why.slice(0, 200), show_alert: true });
+    }
+  });
+
+  // A reply to the bot's message about a question goes to the other side (services/questions.ts).
+  // Who may write in that thread is checked there, by the replier's own account.
+  bot.on("message:text", async (ctx, next) => {
+    const to = ctx.message.reply_to_message;
+    const thread = ctx.chat.type === "private" && to?.from?.id === ctx.me.id ? threadOfMark(to.text) : null;
+    if (!thread || ctx.message.text.startsWith("/")) return next();
+    const lang = await langFor(ctx.from.id);
+    try {
+      await ctx.reply(pick(await answerFromReply(ctx.from.id, thread, ctx.message.text), lang));
+    } catch (err) {
+      if (!(err instanceof ApiError)) log.error("question reply failed", { err });
+      await ctx.reply(err instanceof ApiError ? errorIn(lang, err.message) : pick(WENT_WRONG, lang));
     }
   });
 
