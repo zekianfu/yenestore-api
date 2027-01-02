@@ -12,6 +12,7 @@ import { auditLog, productPhotos, products, shopCodes, shops, variants } from ".
 import { trustedShopId, type ShopId } from "../db/scope";
 import { ApiError } from "../lib/errors";
 import { adsShowing, homeBanners, listingAds } from "./ads";
+import { dayNow, dealCards } from "./deals";
 import { getProduct, listProducts } from "./catalogue";
 import { allKinds, kindOf } from "./kinds";
 import { bestCards, productCards } from "./marketplace";
@@ -81,7 +82,10 @@ export async function webShopItems(shop: WebShop) {
 export async function webItem(shop: WebShop, publicId: string) {
   try {
     const p = await getProduct(shop.id, publicId, shop.type);
-    const prices = p.variants.map((v) => v.priceSantim);
+    // Sold from so many pieces only: the price is the one for that many.
+    const w = p.wholesale;
+    const off = w?.only ? w.steps[0]!.offSantim : 0;
+    const prices = p.variants.map((v) => v.priceSantim - off);
     const cheapest = p.variants.reduce((a, b) => (b.priceSantim < a.priceSantim ? b : a));
     // "Storage: 128 GB · 256 GB": each choice once, in the shop's order.
     const choices = p.optionNames
@@ -101,7 +105,10 @@ export async function webItem(shop: WebShop, publicId: string) {
       priceUnit: p.priceUnit,
       low: Math.min(...prices),
       high: Math.max(...prices),
-      was: cheapest.wasPriceSantim,
+      was: off ? null : cheapest.wasPriceSantim,
+      dealEndsAt: p.dealEndsAt,
+      steps: (w?.steps ?? []).map((x) => ({ qty: x.qty, priceSantim: cheapest.priceSantim - x.offSantim })),
+      atLeast: w?.only ? w.steps[0]!.qty : null,
       inStock: p.variants.some((v) => v.inStock),
       choices,
       facts,
@@ -212,6 +219,23 @@ export async function webKindCounts(): Promise<WebKind[]> {
     shops: count(shopRows, k.key),
     items: count(itemRows, k.key),
   }));
+}
+
+/** The Deals day for the website: only listed shops, like every list here. */
+export async function webDeals() {
+  const d = await dayNow();
+  if (!d) return { day: null, items: [] };
+  const { items } = d.running ? await dealCards(d.id, { limit: 200, listed: true }) : { items: [] };
+  return {
+    day: {
+      nameEn: d.nameEn,
+      nameAm: d.nameAm,
+      startsAt: d.startsAt.toISOString(),
+      endsAt: d.endsAt.toISOString(),
+      running: d.running,
+    },
+    items,
+  };
 }
 
 /** One page of items on sale in open, listed shops, newest first. */
@@ -339,7 +363,7 @@ export const SITEMAP_PAGE = 20_000;
 const onSale = sql`exists (select 1 from ${variants} v
   where v.shop_id = ${products.shopId} and v.product_id = ${products.id} and v.active)`;
 /** Codes whose address is one of our own pages (/about, /health, ...): never listed as a shop. */
-const OWN_PAGES = ["about", "apply", "health", "products", "shops", "telegram"];
+const OWN_PAGES = ["about", "apply", "deals", "health", "products", "shops", "telegram"];
 const listedOpen = and(
   eq(shops.status, "open"),
   eq(shops.searchListed, true),

@@ -9,6 +9,7 @@ import {
   aboutPage,
   applyPage,
   busyPage,
+  dealsPage,
   homePage,
   listPath,
   type HomeData,
@@ -38,6 +39,7 @@ import {
   sitemapItems,
   sitemapShops,
   webBanners,
+  webDeals,
   webFeaturedShops,
   webKindCounts,
   webKinds,
@@ -50,10 +52,11 @@ import {
   webShopItems,
   webShops,
 } from "../services/seo";
+import { dayNow } from "../services/deals";
 import { shareImageUrl } from "../services/share";
 
 /**
- * The public site at the short-link address (yenestore.net): /, /products, /shops (each with a page
+ * The public site at the short-link address (yenestore.net): /, /products, /deals, /shops (each with a page
  * per kind: /products/cars), /about, /apply, /<shop> and /<shop>/<item>, plus robots.txt, the sitemaps and llms.txt (owner, 27 Dec: SEO and AI search).
  *
  * - Everyone gets the same page for an address and language, people and search engines alike, ending in "Open in Telegram"
@@ -101,7 +104,23 @@ export function firstLanguage(header: string | undefined): string | null {
   }
   return best;
 }
-const ctxOf = (c: Context): PageCtx => ({ base: base(), bot: env.TELEGRAM_BOT_USERNAME, hl: hlOf(c) });
+const ctxOf = (c: Context): PageCtx => ({
+  base: base(),
+  bot: env.TELEGRAM_BOT_USERNAME,
+  hl: hlOf(c),
+  deals: deals.on,
+});
+/** Whether the menu shows Deals: read at most once a minute, like the pages themselves. */
+const deals = { at: 0, on: false };
+async function readDeals() {
+  if (Date.now() - deals.at < PAGE_MAX_AGE * 1000) return deals.on;
+  deals.at = Date.now();
+  // The menu is an extra: a page must still open without it.
+  return (deals.on = await dayNow().then(
+    (d) => d !== null,
+    () => false,
+  ));
+}
 const yeneImage = () => shareImageUrl("y", "home", null);
 
 /** Where page pictures may come from: our own share pictures and the photo store. */
@@ -137,11 +156,39 @@ function keep(key: string, page: Page) {
 export function clearSiteCache() {
   kept.clear();
   sitemapKept = null;
+  deals.at = 0;
 }
 
-function send(c: Context, page: Page) {
+/**
+ * From someone's own link to an item (?e=…, services/earn.ts): its button carries their code into
+ * Telegram. Put into this answer only, never into the kept page, and nobody else may keep it.
+ */
+function forSharer(c: Context, page: Page): Page {
+  const code = c.req.query("e");
+  const { code: shop, item } = c.req.param() as { code?: string; item?: string };
+  if (!shop || !item || !code || !/^[A-Za-z0-9]{8}$/.test(code)) return page;
+  const start = `${shop.toLowerCase()}_p${item}`;
+  return {
+    ...page,
+    personal: true,
+    html: page.html.replaceAll(`startapp=${start}"`, `startapp=${start}_e${code}"`),
+    ...(page.location
+      ? { location: `${page.location}${page.location.includes("?") ? "&" : "?"}e=${code}` }
+      : {}),
+  };
+}
+
+function send(c: Context, kept: Page) {
+  const page = forSharer(c, kept);
   c.header("Content-Security-Policy", pageCsp());
-  c.header("Cache-Control", page.status === 429 ? "no-store" : `public, max-age=${PAGE_MAX_AGE}`);
+  c.header(
+    "Cache-Control",
+    page.status === 429
+      ? "no-store"
+      : page.personal
+        ? "private, no-store"
+        : `public, max-age=${PAGE_MAX_AGE}`,
+  );
   c.header("Referrer-Policy", "no-referrer");
   c.header("Content-Language", hlOf(c));
   c.header("Vary", "Accept-Language");
@@ -164,6 +211,7 @@ async function serve(c: Context, key: string, build: () => Promise<Page>, busySt
   const hit = cached(full);
   if (hit) return send(c, hit);
   if (busyStart !== null && overLimit(c)) return send(c, busyPage(ctxOf(c), busyStart, yeneImage()));
+  await readDeals();
   const page = await build();
   keep(full, page);
   return send(c, page);
@@ -318,6 +366,7 @@ async function sitemapFile(name: string): Promise<string | null> {
       { path: "/apply" },
       ...(withItems.length ? [{ path: "/products" }] : []),
       ...withItems.map((k) => ({ path: `/products/${k.slug}` })),
+      ...((await readDeals()) ? [{ path: "/deals" }] : []),
       ...(withShops.length ? [{ path: "/shops" }] : []),
       ...withShops.map((k) => ({ path: `/shops/${k.slug}` })),
       ...shopRows.map((s) => ({ path: `/${s.code}`, updatedAt: s.updatedAt })),
@@ -371,6 +420,10 @@ export function mountShortLinks(app: Hono) {
   app.get("/about", (c) => serve(c, "/about", async () => aboutPage(ctxOf(c), yeneImage()), null));
   app.get("/apply", (c) => serve(c, "/apply", async () => applyPage(ctxOf(c), yeneImage()), null));
 
+  const dealsAnswer = (c: Context) =>
+    serve(c, "/deals", async () => dealsPage(ctxOf(c), await webDeals(), yeneImage()), "deals");
+  app.get("/deals", dealsAnswer);
+
   for (const what of ["products", "shops"] as const) {
     app.get(`/${what}`, (c) => serveList(c, what));
     app.get(`/${what}/:page{[1-9][0-9]{0,3}}`, (c) => serveList(c, what, null, Number(c.req.param("page"))));
@@ -385,6 +438,7 @@ export function mountShortLinks(app: Hono) {
     if (code === "telegram" || code === "health") return c.notFound();
     if (code === "apply") return serve(c, "/apply", async () => applyPage(ctxOf(c), yeneImage()), null);
     if (code === "about") return serve(c, "/about", async () => aboutPage(ctxOf(c), yeneImage()), null);
+    if (code === "deals") return dealsAnswer(c);
     if (code === "products" || code === "shops") return serveList(c, code);
     if (!SHOP_CODE_RE.test(code)) return send(c, notFound(c));
     return serve(c, `/${code}`, () => shopAnswer(c, code), code);

@@ -1,10 +1,13 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app";
 import { db } from "../db";
 import {
   ads,
   auditLog,
+  dealDays,
+  dealItems,
+  dealPrices,
   platformStaff,
   productPhotos,
   products,
@@ -12,6 +15,7 @@ import {
   shopMembers,
   shops,
   variants,
+  wholesale,
 } from "../db/schema";
 import { bearer, makeShop, makeUser, resetDb, type TestShop } from "../test/fixtures";
 import { setSwitch } from "../services/switches";
@@ -675,5 +679,112 @@ describe("Show my shop on Google (owner)", () => {
       .where(and(eq(auditLog.shopId, bole.shopId), eq(auditLog.action, "shop.search_listing")));
     expect(logged.map((l) => l.data)).toEqual([{ listed: false }]);
     expect((await call(owner, { method: "PUT", body: JSON.stringify({ listed: "no" }) })).status).toBe(422);
+  });
+});
+
+describe("Deals day, wholesale and shared links on the website", () => {
+  const day = async (from: string, to: string) => {
+    const [v] = await db.select().from(variants).where(eq(variants.id, bole.variants[0]!));
+    const [d] = await db
+      .insert(dealDays)
+      .values({
+        nameEn: "Genna deals",
+        nameAm: "የገና ቅናሽ",
+        startsAt: sql`now() + ${from}::interval`,
+        endsAt: sql`now() + ${to}::interval`,
+        minPercent: 10,
+        maxItems: 5,
+        createdBy: owner.id,
+      })
+      .returning();
+    const [i] = await db
+      .insert(dealItems)
+      .values({
+        dealId: d!.id,
+        shopId: bole.shopId,
+        productId: v!.productId,
+        status: "approved",
+        sentBy: owner.id,
+      })
+      .returning();
+    await db.insert(dealPrices).values({
+      dealItemId: i!.id,
+      shopId: bole.shopId,
+      variantId: v!.id,
+      priceSantim: 5_200_000,
+      fromSantim: 6_500_000,
+    });
+    return d!;
+  };
+  const sitemap = async () => (await get("/sitemap-pages.xml")).text();
+
+  it("/deals shows the running day, its items, and when it ends; the menu and the sitemap lead to it", async () => {
+    const d = await day("-1 hour", "5 hours");
+    const { r, html } = await page("/deals");
+    expect(r.status).toBe(200);
+    expect(title(html)).toBe("Genna deals | Yene Store");
+    expect(html).toContain("Until ");
+    expect(html).toContain("52,000 ETB");
+    expect(html).toContain("−20%");
+    expect(telegram(html)).toContain("tg://resolve?domain=yenestorebot&startapp=deals");
+    expect(hrefs((await page("/")).html)).toContain(`${BASE}/deals`);
+    expect(await sitemap()).toContain(`${BASE}/deals`);
+    expect((await page("/DEALS")).html).toBe(html);
+    expect((await page("/deals?hl=am")).html).toContain("የገና ቅናሽ");
+    const item = (await page(`/bole-mobile/${bole.productPublicIds[0]}`)).html;
+    expect(data(item).find((x) => x["@type"] === "Product").offers).toMatchObject({
+      price: 52000,
+      priceValidUntil: d.endsAt.toISOString(),
+    });
+    // A shop that isn't on Google isn't here either.
+    await db.update(shops).set({ searchListed: false });
+    clearSiteCache();
+    expect((await page("/deals")).html).not.toContain("iPhone 13");
+  });
+
+  it("before the day it says when; without one, or switched off, it isn't for search engines", async () => {
+    await day("2 days", "3 days");
+    const ahead = (await page("/deals")).html;
+    expect(ahead).toContain("Starts ");
+    expect(ahead).not.toContain("52,000");
+    await setSwitch(owner.id, "deals", false, null);
+    clearSiteCache();
+    const { r, html } = await page("/deals");
+    expect(r.status).toBe(200);
+    expect(html).toContain("There is no Deals day right now.");
+    expect(html).toContain('content="noindex, follow"');
+    expect(hrefs((await page("/")).html)).not.toContain(`${BASE}/deals`);
+    expect(await sitemap()).not.toContain("/deals");
+  });
+
+  it("shows what more pieces cost, and the least that is sold", async () => {
+    const [v] = await db.select().from(variants).where(eq(variants.id, bole.variants[0]!));
+    await db.insert(wholesale).values({
+      productId: v!.productId,
+      shopId: bole.shopId,
+      steps: [{ qty: 10, offSantim: 500_000 }],
+      only: true,
+    });
+    const { html } = await page(`/bole-mobile/${bole.productPublicIds[0]}`);
+    expect(html).toContain("from 10 pieces");
+    expect(data(html).find((x) => x["@type"] === "Product").offers).toMatchObject({
+      price: 60000,
+      eligibleQuantity: { minValue: 10 },
+    });
+  });
+
+  it("carries a sharer's code into Telegram, and never to the next visitor", async () => {
+    const at = `/bole-mobile/${bole.productPublicIds[0]}`;
+    const start = `tg://resolve?domain=yenestorebot&startapp=bole-mobile_p${bole.productPublicIds[0]}`;
+    const shared = await page(`${at}?e=abcd2345`);
+    expect(telegram(shared.html)).toContain(`${start}_eabcd2345`);
+    expect(shared.r.headers.get("cache-control")).toBe("private, no-store");
+    expect(canonical(shared.html)).toBe(`${BASE}${at}`);
+    const next = await page(at);
+    expect(next.html).not.toContain("abcd2345");
+    expect(telegram(next.html)).toContain(start);
+    expect(next.r.headers.get("cache-control")).toContain("public");
+    expect((await page(`${at}?e=wxyz6789`)).html).toContain("_ewxyz6789");
+    expect((await page(`${at}?e="><script>`)).html).not.toContain('<script>"');
   });
 });
