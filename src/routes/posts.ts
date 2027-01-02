@@ -2,6 +2,7 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { AuthEnv } from "../middleware/auth";
+import { env } from "../env";
 import { ApiError } from "../lib/errors";
 import { sharedRateLimit } from "../lib/rate-limit";
 import { MAX_OPTION_VALUES } from "../lib/shop-types";
@@ -30,7 +31,7 @@ r.get("/manage/:code/posts", async (c) => {
 
 r.get("/manage/:code/posts/count", async (c) => {
   const { shopId } = await requireMember(c.get("user").id, codeOf(c), EDITORS);
-  return c.json({ waiting: await waitingPosts(shopId) });
+  return c.json({ waiting: await waitingPosts(shopId), bot: env.TELEGRAM_BOT_USERNAME });
 });
 
 r.put("/manage/:code/posts/:id", async (c) => {

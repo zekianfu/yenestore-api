@@ -274,7 +274,7 @@ const NOT_NAME = new RegExp(
     "(?:brand new|original|quality|high quality|best quality|hot sale|big sale|sale|discount|promo\\w*|offer)",
     "(?:now )?available(?: (?:now|in|sizes?|colou?rs?|at).*)?",
     "(?:free )?delivery.*|we deliver.*|free shipping.*",
-    "(?:contact|call|inbox|order|dm|text|message|join|follow|visit|share|forward|address|location|open|working hours?|for more|more info|channel|telegram|phone|tel|mobile|shop|our).*",
+    "(?:contact|call|inbox|ask|order|dm|text|message|join|follow|visit|share|forward|address|location|open|working hours?|for more|more info|channel|telegram|phone|tel|mobile|shop|our).*",
     "(?:price|prices|size|sizes|colou?rs?|material|brand|condition|quantity|stock|limited)(?:\\s*[:=-].*)?",
     "(?:good|hello|hi|dear|happy|thank|thanks|welcome|selam).*",
     "only.*|in stock.*|sold(?: out)?|last (?:one|piece).*",

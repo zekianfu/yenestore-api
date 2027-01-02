@@ -233,7 +233,7 @@ describe("forwarding posts to the bot", () => {
     await db.update(users).set({ language: "am" }).where(eq(users.id, owner.id));
     await forward(owner, 1, KEMIS);
     await read();
-    expect((await said(owner))[0]!.text).toBe("1 ፖስት አንብቤያለሁ።\n1 ዕቃ ዝግጁ ነው።");
+    expect((await said(owner))[0]!.text).toBe("1 ልጥፍ አንብቤያለሁ።\n1 ዕቃ ዝግጁ ነው።");
   });
 
   it("makes one item of an album, whichever photo comes first, and leaves no photo out", async () => {
@@ -570,7 +570,10 @@ describe("the list", () => {
     expect((await call(o, `bole-mobile/posts/${i!.id}`, "PUT", body)).status).toBe(409);
     expect((await call(o, `bole-mobile/posts/${i!.id}`, "DELETE")).status).toBe(409);
     expect((await call(o, "bole-mobile/posts/sell", "POST", { ids: [i!.id], pieces: 1 })).body.sold).toBe(0);
-    expect((await call(manager, "selam-habesha/posts/count")).body).toEqual({ waiting: 1 });
+    expect((await call(manager, "selam-habesha/posts/count")).body).toEqual({
+      waiting: 1,
+      bot: "yenestorebot",
+    });
   });
 
   it("puts the ticked ones on sale, with the number asked once", async () => {

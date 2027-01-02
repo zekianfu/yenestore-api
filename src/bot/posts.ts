@@ -15,7 +15,7 @@ import { setCanMessage, upsertTelegramUser } from "../services/users";
 
 const OFF = both(
   "Turning posts into items is paused for now. Please try again later.",
-  "ፖስቶችን ወደ ዕቃ መቀየር ለጊዜው ቆሟል። እባክዎ ቆይተው እንደገና ይሞክሩ።",
+  "ልጥፎችን ወደ ዕቃ መቀየር ለጊዜው ቆሟል። እባክዎ ቆይተው እንደገና ይሞክሩ።",
 );
 
 /** The photo in a message, in Telegram's biggest size, or a picture sent as a file. */

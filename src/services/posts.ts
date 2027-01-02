@@ -366,7 +366,7 @@ async function askWhichShop(
       dedupeKey: `posts${batch.id}:shop`,
       text: both(
         posts === 1 ? "Which shop is this post for?" : `Which shop are these ${posts} posts for?`,
-        posts === 1 ? "ይህ ፖስት ለየትኛው ሱቅ ነው?" : `እነዚህ ${posts} ፖስቶች ለየትኛው ሱቅ ናቸው?`,
+        posts === 1 ? "ይህ ልጥፍ ለየትኛው ሱቅ ነው?" : `እነዚህ ${posts} ልጥፎች ለየትኛው ሱቅ ናቸው?`,
       ),
       buttons: mine.map((s) => [{ text: cutText(s.name, 60), callback_data: `ps:${batch.id}:${s.id}` }]),
     });
@@ -701,7 +701,7 @@ async function finish(batch: Batch): Promise<void> {
       n[key] = (n[key] ?? 0) + 1;
     }
     const lang = (await languagesOf(tx, [b.userId!])).get(b.userId!) ?? "en";
-    const head = pick(both(`I read ${posts(read)}.`, `${read} ፖስት አንብቤያለሁ።`), lang);
+    const head = pick(both(`I read ${posts(read)}.`, `${read} ልጥፍ አንብቤያለሁ።`), lang);
     const lines = LINES.filter((l) => n[l.key]).map((l) => pick(l.say(n[l.key]!), lang));
     const of = [...new Set(items.map((i) => i.shopId))];
     const where = of.length
@@ -773,11 +773,11 @@ async function tellAboutChannel(tx: Tx, b: Batch, items: Item[]) {
       text: sold.length
         ? both(
             `On sale from your post in ${title}:\n${names}${wait ? `\n\n${wait} more ${wait === 1 ? "needs" : "need"} you.` : ""}`,
-            `በ${title} ካለው ፖስትዎ ለሽያጭ የቀረበ፦\n${names}${wait ? `\n\nተጨማሪ ${wait} እርስዎን ይፈልጋል።` : ""}`,
+            `በ${title} ካለው ልጥፍዎ ለሽያጭ የቀረበ፦\n${names}${wait ? `\n\nተጨማሪ ${wait} እርስዎን ይፈልጋል።` : ""}`,
           )
         : both(
             `New from your post in ${title}:\n${names}\n\nCheck it, then put it on sale.`,
-            `በ${title} ካለው ፖስትዎ አዲስ፦\n${names}\n\nይመልከቱትና ለሽያጭ ያቅርቡ።`,
+            `በ${title} ካለው ልጥፍዎ አዲስ፦\n${names}\n\nይመልከቱትና ለሽያጭ ያቅርቡ።`,
           ),
       buttons: [
         product && !wait && sold.length === 1

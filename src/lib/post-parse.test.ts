@@ -195,3 +195,6 @@ it("a long description gives a short name", () => {
   expect(r.name).toBe("Comfortable cotton bed sheet");
   expect(readPost(`${"word ".repeat(200)}\n100 birr`).name.length).toBeLessThanOrEqual(120);
 });
+it("doesn't take “ask us for the price” for a name", () => {
+  expect(readPost("New arrival\nAsk us for the price")).toMatchObject({ name: "", priceSantim: null });
+});
