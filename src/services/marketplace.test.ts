@@ -206,6 +206,30 @@ describe("marketplace", () => {
     );
     expect(r.orders.map((o) => o.shop.code)).toEqual(["piassa-phones", "bole-mobile"]);
   });
+
+  it("says what the buyer can do with each order", async () => {
+    type Row = Record<"canReview" | "canTell" | "canOrderAgain", boolean> & {
+      problem: string | null;
+      askAbout: string | null;
+    };
+    const list = async () =>
+      (await json<{ orders: Row[] }>(await call("/v1/market/orders", as(buyer)))).orders;
+    const o = await delivered(bole);
+    const item = bole.productPublicIds[0]!;
+    expect(await list()).toMatchObject([
+      { canReview: true, canTell: true, canOrderAgain: true, problem: null, askAbout: item },
+    ]);
+    await review(bole, o.publicId, buyer, { rating: 5 });
+    await app.request(`/v1/shops/bole-mobile/orders/${o.publicId}/problem`, {
+      method: "POST",
+      headers: bearer(buyer),
+      body: JSON.stringify({ reason: "wrong", body: "It is another colour" }),
+    });
+    expect(await list()).toMatchObject([{ canReview: false, canTell: false, problem: "open" }]);
+    // A shop on a break: nothing new can be bought or asked there.
+    await db.update(shops).set({ status: "paused" }).where(eq(shops.id, bole.shopId));
+    expect(await list()).toMatchObject([{ canOrderAgain: false, askAbout: null }]);
+  });
 });
 
 describe("reviews", () => {

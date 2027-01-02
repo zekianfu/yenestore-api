@@ -29,9 +29,19 @@ const DECIDED: Record<string, string> = {
   "earnings.user_id": "what is still owed is given up; what was paid stays in the shop's books",
   "group_members.user_id": "leaves open groups; address and phone are cleared when a place is settled",
   "groups.starter_id": "the name reads Deleted user",
+  "id_checks.user_id": "deleted with the photo; a declined one stays without the number (forgetId)",
+  "id_checks.decided_by": "a record of staff",
+  "order_problems.buyer_id": "the words and photos are removed and an open one is closed (forgetProblems)",
+  "order_problems.answered_by": "a record of the shop",
+  "order_problems.closed_by": "a record of staff",
+  "question_threads.buyer_id": "deleted (forgetQuestions)",
+  "question_threads.seller_id": "deleted (forgetQuestions)",
+  "question_messages.author_id": "the person's own threads are deleted; an answer given for a shop is the shop's",
   "saved_items.user_id": "deleted",
   "strikes.user_id": "kept without the phone once it no longer counts (forgetInBans)",
   "strikes.decided_by": "a record of staff",
+  "things.seller_id": "taken off sale, with the words, number and photos removed (forgetThings)",
+  "things.decided_by": "a record of staff",
 };
 
 /** Decided before this round, in account.ts. */
