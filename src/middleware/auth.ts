@@ -18,7 +18,7 @@ export const requireSession = createMiddleware<AuthEnv>(async (c, next) => {
   const claims = scheme === "Bearer" && token ? readSession(token, env.SESSION_SECRET) : null;
   if (!claims) throw new ApiError(401, "unauthorized", "Your session ended. Close and reopen the shop.");
 
-  const limited = rateLimit(`u:${claims.uid}`, { limit: 120, windowMs: 60_000 });
+  const limited = rateLimit(`u:${claims.uid}`, { limit: 240, windowMs: 60_000 });
   if (!limited.ok) {
     c.header("Retry-After", String(limited.retryAfterSeconds));
     throw new ApiError(429, "rate_limited", "Too many requests. Please wait a moment.");

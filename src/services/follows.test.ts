@@ -1,4 +1,4 @@
-import { eq, like } from "drizzle-orm";
+import { eq, like, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app";
 import { db } from "../db";
@@ -76,7 +76,8 @@ const newItem = async (name: string) => {
       name,
       searchText: name.toLowerCase(),
       status: "active",
-      publishedAt: new Date(),
+      // The database's clock, like the follow it's compared with: this computer's can run ahead.
+      publishedAt: sql`now()`,
     })
     .returning();
   return p!;
