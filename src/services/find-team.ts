@@ -51,6 +51,7 @@ const MONTH = 30;
 const ENOUGH = 3;
 /** "Few shops sell it": at most this many items were found. */
 const FEW = 5;
+const CLOTHES = ["clothes", "women", "men", "kids"];
 const daysBack = (days: number) => addisDate(Date.now() - (days - 1) * 86_400_000);
 
 const invalid = (field: string, message: string) =>
@@ -80,13 +81,21 @@ export async function ownerSearches(shopId: ShopId) {
   ]);
   // A general shop can sell anything; the others see what belongs beside what they sell already.
   const all = kind?.type === "general" || sells.length === 0;
-  const wanted = await topSearches({
+  // Women's, men's and children's clothes are clothes: a shop with one may well sell the others.
+  const near = new Set(sells.map((s) => s.category));
+  if (CLOTHES.some((c) => near.has(c))) CLOTHES.forEach((c) => near.add(c));
+  const top = await topSearches({
     days: MONTH,
-    limit: 10,
+    limit: 30,
     atLeast: ENOUGH,
     itemsAtMost: FEW,
-    ...(all ? {} : { categories: sells.map((s) => s.category) }),
+    ...(all ? {} : { categories: [...near] }),
   });
+  // "white shoes under 5000" says what someone can pay, not what to sell.
+  const lex = await lexicon();
+  const wanted = top
+    .filter((x) => !readSearch(x.words, lex).filters.some((f) => f.group === "price"))
+    .slice(0, 10);
   return {
     allowed: true as const,
     searches: numbers?.searches ?? 0,

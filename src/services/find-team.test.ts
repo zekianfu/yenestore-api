@@ -188,6 +188,8 @@ describe("what people search for", () => {
   it("shows what is wanted here and rarely sold, and what led to the shop; never words of one person", async () => {
     await searched("school bag", 214, 3, "bags");
     await searched("travel bag", 2, 0, "bags");
+    await searched("winter jacket", 30, 0, "clothes");
+    await searched("bags under 1000", 30, 2, "bags");
     await searched("leather bag", 90, 40, "bags");
     await searched("piano", 50, 0, null);
     await db.insert(searchTotals).values({ day: today, searches: 1240, found: 1100 });
@@ -200,6 +202,9 @@ describe("what people search for", () => {
     expect(body).toMatchObject({ allowed: true, searches: 1240, shown: 86, opened: 12 });
     const wanted = body.wanted.map((w: Body) => w.words);
     expect(wanted).toContain("school bag");
+    expect(wanted).toContain("winter jacket");
+    // A price is no thing to sell; two people are too few.
+    expect(wanted).not.toContain("bags under 1000");
     expect(wanted).not.toContain("travel bag");
     expect(wanted).not.toContain("leather bag");
     expect(body.found).toEqual([{ words: "leather bag", opened: 9 }]);
