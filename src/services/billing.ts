@@ -58,6 +58,8 @@ export interface BillingSettings {
   channelsFree: boolean;
   /** Tools of the marketplace round that are free for every shop, whatever its plan. */
   freeTools: PaidTool[];
+  /** "What people search for" free for every shop, whatever its plan says. */
+  searchWordsFree: boolean;
   payTo: PayTo;
 }
 
@@ -79,6 +81,7 @@ export const BILLING_DEFAULTS: BillingSettings = {
   freeFollowerReach: null,
   channelsFree: false,
   freeTools: [],
+  searchWordsFree: false,
   payTo: NO_PAY_TO,
 };
 /** The most a follower limit can be: far above any real shop. */
@@ -107,6 +110,7 @@ function parse(raw: unknown): BillingSettings {
         : null,
     channelsFree: v.channelsFree === true,
     freeTools: PAID_TOOLS.filter((t) => Array.isArray(v.freeTools) && v.freeTools.includes(t)),
+    searchWordsFree: v.searchWordsFree === true,
     payTo: {
       telebirrNumber: str(p.telebirrNumber, 20),
       telebirrName: str(p.telebirrName, 60),
@@ -138,6 +142,7 @@ export interface BillingPatch {
   freeFollowerReach?: number | null;
   channelsFree?: boolean;
   freeTools?: PaidTool[];
+  searchWordsFree?: boolean;
   payTo?: Partial<Record<keyof PayTo, string | null>>;
 }
 
@@ -184,6 +189,7 @@ export async function setBilling(actorId: number, patch: BillingPatch) {
     if (patch.channelsFree !== undefined) next.channelsFree = patch.channelsFree;
     if (patch.freeTools !== undefined)
       next.freeTools = PAID_TOOLS.filter((t) => patch.freeTools!.includes(t));
+    if (patch.searchWordsFree !== undefined) next.searchWordsFree = patch.searchWordsFree;
     if (patch.payTo) {
       const limits: Record<keyof PayTo, number> = {
         telebirrNumber: 20,
@@ -291,6 +297,7 @@ export async function setBilling(actorId: number, patch: BillingPatch) {
         freeFollowerReach: next.freeFollowerReach,
         channelsFree: next.channelsFree,
         freeTools: next.freeTools,
+        searchWordsFree: next.searchWordsFree,
         methods: payMethods(next),
         ...(reopened.length ? { reopenedShops: reopened.length } : {}),
       },
@@ -326,6 +333,7 @@ export interface PlanInput {
   channelPosts?: boolean;
   /** Left out by an older app: the plan keeps what it had. */
   tools?: PaidTool[];
+  searchWords?: boolean;
   active: boolean;
   sort: number;
 }
@@ -386,6 +394,7 @@ export async function savePlan(actorId: number, id: number | null, raw: PlanInpu
           ownerTools: p.ownerTools ?? cur.ownerTools,
           channelPosts: p.channelPosts ?? cur.channelPosts,
           tools: p.tools ?? cur.tools,
+          searchWords: p.searchWords ?? cur.searchWords,
           updatedAt: sql`now()`,
         })
         .where(eq(plans.id, id))
@@ -481,6 +490,7 @@ export async function planLimits(shopId: ShopId, conn: Conn = db) {
       ownerTools: plans.ownerTools,
       channelPosts: plans.channelPosts,
       tools: plans.tools,
+      searchWords: plans.searchWords,
       name: plans.name,
     })
     .from(shops)
@@ -504,6 +514,12 @@ export async function planAllowsChannels(shopId: ShopId, conn: Conn = db) {
 export async function planAllows(shopId: ShopId, tool: PaidTool, conn: Conn = db) {
   if ((await getBilling(conn)).freeTools.includes(tool)) return true;
   return (await planLimits(shopId, conn))?.tools.includes(tool) ?? true;
+}
+
+/** "What people search for": a paid plan that includes it, or free for everyone. */
+export async function planAllowsSearchWords(shopId: ShopId, conn: Conn = db) {
+  if ((await getBilling(conn)).searchWordsFree) return true;
+  return (await planLimits(shopId, conn))?.searchWords ?? true;
 }
 
 // ── Payments ─────────────────────────────────────────────────

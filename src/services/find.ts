@@ -153,6 +153,8 @@ export interface FindInput {
   visitor?: string | null;
   /** Counted and learned from only when a person really searched (not "See all" of a row, a test …). */
   count?: boolean;
+  /** False where a paid item could not be marked as one (the bot's answers). */
+  ads?: boolean;
 }
 
 // ── From what was asked to what the database is asked ────────
@@ -727,7 +729,9 @@ export async function find(input: FindInput) {
     first ? chipsOf(r, chosen) : [],
     first && scope.shopId === null && r.rest ? shopsNamed(r.rest, 5) : [],
     first && total === 0 && !nothing ? nearRows(r, chosen, parts, scope) : ([] as NearRow[]),
-    first && scope.shopId === null && sort === "best" && total ? adFor(words, parts, r, chosen, scope) : null,
+    first && input.ads !== false && scope.shopId === null && sort === "best" && total
+      ? adFor(words, parts, r, chosen, scope)
+      : null,
     first && input.shop && total === 0 && !nothing ? fromOthers(input.shop.id, r, chosen, parts) : null,
   ]);
   // Only a shop is called that ("hana"): some of what it sells, instead of nothing.

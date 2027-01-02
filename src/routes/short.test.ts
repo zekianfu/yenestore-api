@@ -15,6 +15,7 @@ import {
 } from "../db/schema";
 import { bearer, makeShop, makeUser, resetDb, type TestShop } from "../test/fixtures";
 import { setSwitch } from "../services/switches";
+import { indexProducts } from "../services/find-index";
 import type { User } from "../services/users";
 import { clearSiteCache } from "./short";
 
@@ -36,6 +37,8 @@ const page = async (path: string, opts: { ua?: string; from?: string } = {}) => 
 };
 
 const BASE = "http://localhost:4100";
+/** The only script a page may have: suggestions under the search box. */
+const OUR_SCRIPT = '<script src="/_w/find.js" defer></script>';
 const og = (html: string, prop: string) =>
   new RegExp(`property="og:${prop}" content="([^"]*)"`).exec(html)?.[1] ?? null;
 const title = (html: string) => /<title>([^<]*)<\/title>/.exec(html)?.[1] ?? null;
@@ -72,10 +75,13 @@ describe("web pages", () => {
     expect(html).toContain("65,000 ETB");
     expect(hrefs(html)).toContain(`${BASE}/bole-mobile/${bole.productPublicIds[0]}`);
     expect(telegram(html)).toContain("tg://resolve?domain=yenestorebot&startapp=bole-mobile");
-    // Nobody is sent on by itself, and the page runs no scripts.
+    // Nobody is sent on by itself, and the page may run only our own search script.
     expect(html).not.toContain('http-equiv="refresh"');
     expect(r.headers.get("content-security-policy")).toContain("default-src 'none'");
-    expect(r.headers.get("content-security-policy")).not.toContain("script-src");
+    expect(r.headers.get("content-security-policy")).toMatch(new RegExp(`script-src ${BASE}/_w/find\\.js;`));
+    expect([...html.matchAll(/<script(?! type="application\/ld\+json")[^>]*>/g)].map((m) => m[0])).toEqual([
+      '<script src="/_w/find.js" defer>',
+    ]);
     expect(html).toContain('content="index, follow, max-image-preview:large"');
     const store = data(html).find((d) => d["@type"] === "Store");
     expect(store).toMatchObject({
@@ -350,7 +356,7 @@ describe("web pages", () => {
     expect(html).not.toContain("<img src=x");
     expect(html).toContain("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;");
     // The data block can't be closed early: its only "</script>" is its own end.
-    expect(html.match(/<\/script>/g)?.length).toBe(data(html).length);
+    expect(html.replace(OUR_SCRIPT, "").match(/<\/script>/g)?.length).toBe(data(html).length);
     expect(data(html).find((d) => d["@type"] === "Store").name).toBe(
       `"><img src=x onerror=alert(1)></script>`,
     );
@@ -552,6 +558,132 @@ describe("menu, Products, Shops and ads", () => {
     expect(cards[0]).toContain("iPhone 13");
     expect(cards[0]).toContain('class="adtag">Ad<');
     expect(cards[1]).not.toContain("adtag");
+  });
+});
+
+describe("search on the website", () => {
+  let shoes: TestShop;
+  const index = async () =>
+    indexProducts((await db.select({ id: products.id }).from(products)).map((p) => p.id));
+  beforeEach(async () => {
+    shoes = await makeShop("selam-shoes", await makeUser({ name: "Selam" }), [
+      { name: "White running shoes", priceSantim: 300_000, stock: 5 },
+      { name: "Black leather shoes", priceSantim: 700_000, stock: 5 },
+      { name: 'Shoes <b>"big"</b>', priceSantim: 450_000, stock: 5 },
+    ]);
+    await index();
+  });
+  const item = (n: number) => `${BASE}/selam-shoes/${shoes.productPublicIds[n]}`;
+
+  it("every page has the box, a plain form that works without scripts", async () => {
+    for (const path of ["/", "/products", "/shops", "/apply", "/about", "/bole-mobile", "/nothing-here"]) {
+      const { html, r } = await page(path);
+      expect(html, path).toMatch(/<form class="q" role="search" action="\/search" method="get"/);
+      expect(r.headers.get("content-security-policy"), path).toContain("form-action 'self'");
+    }
+    // An Amharic page searches in Amharic.
+    expect((await page("/?hl=am")).html).toContain('<input type="hidden" name="hl" value="am">');
+  });
+
+  it("reads plain words as filters, which can each be taken off or changed", async () => {
+    const { r, html } = await page("/search?q=white+shoes+under+5000");
+    expect(r.status).toBe(200);
+    expect(title(html)).toBe("White shoes | Yene Store");
+    expect(html).toContain("1 item. Pay when it arrives.");
+    expect(hrefs(html)).toContain(item(0));
+    expect(hrefs(html)).not.toContain(item(1));
+    expect(html).toContain("Up to 5,000 ETB");
+    // Without the price, the other words stay.
+    expect(hrefs(html)).toContain(`${BASE}/search?q=white+shoes`);
+    // Another colour beside the results keeps the price that was typed.
+    const black = (await page("/search?q=shoes+under+8000")).html;
+    const link = hrefs(black).find((h) => h.includes("colour%3Ablack"))!;
+    expect(link).toContain("max=8000");
+    const next = (await page(link.slice(BASE.length))).html;
+    expect(hrefs(next)).toContain(item(1));
+    expect(hrefs(next)).not.toContain(item(0));
+  });
+
+  it("fixes spelling and says so; asks for the typed words when told to", async () => {
+    const { html } = await page("/search?q=shoess");
+    expect(html).toContain("Showing <b>shoes</b>");
+    expect(hrefs(html)).toContain(`${BASE}/search?q=shoess&exact=1`);
+  });
+
+  it("nothing found: says so, and offers to tell the buyer, in Telegram", async () => {
+    const { r, html } = await page("/search?q=piano");
+    expect(r.status).toBe(200);
+    expect(html).toContain("No shop has these today.");
+    expect(telegram(html).some((h) => h.includes("startapp=q_"))).toBe(true);
+  });
+
+  it("is never listed by search engines, and never repeats what was typed as markup", async () => {
+    const { r, html } = await page('/search?q="><script>alert(1)</script>&f=brand:"><img>');
+    expect(r.status).toBe(200);
+    expect(html).not.toContain("<script>alert");
+    expect(html).not.toContain("<img>");
+    expect(html).toContain('content="noindex, follow"');
+    expect(canonical(html)).toBeNull();
+    const found = (await page("/search?q=big+shoes")).html;
+    expect(found).toContain("Shoes &lt;b&gt;&quot;big&quot;&lt;/b&gt;");
+    const robots = await (await get("/robots.txt")).text();
+    expect(robots).toMatch(/^Disallow: \/search\?$/m);
+    expect(await (await get("/sitemap-pages.xml")).text()).not.toContain("/search");
+  });
+
+  it("odd addresses never break the page", async () => {
+    for (const q of [
+      "?page=9999&q=shoes",
+      "?min=x&max=-1&q=shoes",
+      "?f=,,:,colour:&sort=zzz",
+      "?page=0",
+      `?q=${"a".repeat(3000)}`,
+      "?q=%00%E1",
+    ])
+      expect((await get(`/search${q}`)).status, q).toBe(200);
+  });
+
+  it("only open shops and items on sale are found", async () => {
+    await db.update(shops).set({ status: "paused" }).where(eq(shops.id, shoes.shopId));
+    await index();
+    const { html } = await page("/search?q=shoes");
+    expect(hrefs(html).some((h) => h.startsWith(`${BASE}/selam-shoes`))).toBe(false);
+    expect(await (await get("/_w/find?q=shoes")).text()).not.toContain("selam-shoes");
+  });
+
+  it("suggests while typing: words, items and shops, escaped, and only as a piece for our script", async () => {
+    const r = await get("/_w/find?q=sho");
+    const html = await r.text();
+    expect(r.headers.get("content-security-policy")).toBe("default-src 'none'");
+    expect(r.headers.get("x-robots-tag")).toBe("noindex");
+    expect(hrefs(html)).toContain(`${BASE}/search?q=shoes`);
+    expect(hrefs(html).some((h) => h.startsWith(`${BASE}/selam-shoes/`))).toBe(true);
+    const odd = await (await get(`/_w/find?q=${encodeURIComponent('<img src=x onerror="a">')}`)).text();
+    expect(odd).not.toContain("<img src=x");
+    const js = await get("/_w/find.js");
+    expect(js.headers.get("content-type")).toContain("text/javascript");
+    expect((await get("/_w/other.js")).status).toBe(404);
+  });
+
+  it("too much typing from one address is stopped without touching its pages", async () => {
+    const from = "10.77.0.1";
+    let last = 200;
+    for (let n = 0; n < 301; n++) last = (await get("/_w/find?q=sho", { from })).status;
+    expect(last).toBe(429);
+    expect((await get("/search?q=shoes", { from })).status).toBe(200);
+  });
+
+  it("works, empty, while the marketplace is switched off", async () => {
+    const admin = await makeUser({ name: "Admin" });
+    await setSwitch(admin.id, "marketplace", false, null);
+    try {
+      const { r, html } = await page("/search?q=shoes");
+      expect(r.status).toBe(200);
+      expect(hrefs(html)).not.toContain(item(0));
+      expect((await get("/_w/find?q=sho")).status).toBe(200);
+    } finally {
+      await setSwitch(admin.id, "marketplace", true, null);
+    }
   });
 });
 

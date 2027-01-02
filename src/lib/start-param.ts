@@ -23,6 +23,7 @@
  *   auctions | auction_<10 characters>  the auctions page, or one auction (2 Jan); _c12 as above
  *   group_<10 characters>    people buying an item together (2 Jan)
  *   manage_bole-mobile_auctions | _x12 | _groups  the shop's auctions, one of them, its buy together
+ *   q_<words>                a search, its words in base64url (from the bot's answers, 1 Jan 2027)
  *   alerts | alerts_12      the buyer's item alerts, or one of them (from an alert message)
  *
  * `_` separates the parts; shop codes never contain it. Opening a link grants nothing by
@@ -61,6 +62,7 @@ export type Entry =
   | { kind: "join"; token: string }
   | { kind: "computer"; code: string }
   | { kind: "alerts"; alertId?: number }
+  | { kind: "search"; q: string }
   | { kind: "unknown" };
 
 export const SHOP_CODE_RE = /^[a-z][a-z0-9-]{2,29}$/;
@@ -94,6 +96,7 @@ const RESERVED = new Set([
   "auctions",
   "group",
   "groups",
+  "search",
 ]);
 
 export function isValidShopCode(code: string): boolean {
@@ -115,6 +118,11 @@ export function parseStartParam(raw: string | undefined): Entry {
   if (raw === "manage") return { kind: "manage" };
   if (raw === "alerts") return { kind: "alerts" };
   if (raw === "auctions") return { kind: "auctions" };
+  // "q" is too short for a shop's code. Read before the split: base64url has "_" of its own.
+  if (raw.startsWith("q_")) {
+    const q = wordsOf(raw);
+    return q ? { kind: "search", q } : { kind: "unknown" };
+  }
 
   const parts = raw.split("_");
   if (parts[0] === "admin") {
@@ -206,6 +214,29 @@ export function shortProductLink(base: string, bot: string, code: string, produc
   return ROUTE_TAKEN.has(code)
     ? productLink(bot, code, productPublicId)
     : `${base}/${code}/${productPublicId}`;
+}
+
+/**
+ * Words as a start parameter: Telegram allows 64 letters, digits, "_" and "-", so Amharic needs
+ * packing. Longer words than fit lose whole words at the end ("" when not even one fits).
+ */
+const MOST_WORD_BYTES = 46;
+export function searchParam(words: string): string {
+  let q = words.replace(/\s+/g, " ").trim();
+  while (Buffer.byteLength(q) > MOST_WORD_BYTES) q = q.includes(" ") ? q.slice(0, q.lastIndexOf(" ")) : "";
+  return q && `q_${Buffer.from(q).toString("base64url")}`;
+}
+export function wordsOf(param: string): string | null {
+  const m = /^q_([A-Za-z0-9_-]{2,62})$/.exec(param);
+  if (!m) return null;
+  const q = Buffer.from(m[1]!, "base64url").toString("utf8").replace(/\s+/g, " ").trim();
+  // Only what searchParam writes: letters, never control characters or broken text.
+  return q && !/[\p{Cc}\uFFFD]/u.test(q) ? q : null;
+}
+/** Yene Store opened on the results of a search. */
+export function searchLink(bot: string, words: string): string {
+  const param = searchParam(words);
+  return param ? `https://t.me/${bot}?startapp=${param}` : homeLink(bot);
 }
 
 /** Yene Store itself: opens the app on the marketplace home (Telegram's "main Mini App" link). */

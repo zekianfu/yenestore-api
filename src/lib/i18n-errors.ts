@@ -28,6 +28,16 @@ const AM: Record<string, string> = {
   "Posting in your channel or group comes with a bigger plan.": "በቻናልዎ ወይም በግሩፕዎ መለጠፍ ከትልቅ ዕቅድ ጋር ይመጣል።",
   "Posting in channels and groups is paused for now. They stay connected.":
     "በቻናሎች እና በግሩፖች መለጠፍ ለጊዜው ቆሟል። እንደተገናኙ ይቆያሉ።",
+  "This group is gone.": "ይህ የቃላት ቡድን ተሰርዟል።",
+  "The list of hidden searches is full.": "የተደበቁ ፍለጋዎች ዝርዝር ሞልቷል።",
+  "Too few people searched for this to tell shops about it.": "ይህን የፈለጉ ሰዎች ጥቂት ስለሆኑ ለሱቆች መንገር አይቻልም።",
+  "A word can have up to 40 letters.": "አንድ ቃል እስከ 40 ፊደላት ሊኖረው ይችላል።",
+  "Choose a category from the list.": "ከዝርዝሩ ዓይነት ይምረጡ።",
+  "Write the name in Amharic letters.": "ስሙን በአማርኛ ፊደላት ይጻፉ።",
+  "Choose a search.": "ፍለጋ ይምረጡ።",
+  "A group needs at least two words.": "አንድ ቡድን ቢያንስ ሁለት ቃላት ያስፈልጉታል።",
+  "Write the word shops use.": "ሱቆች የሚጠቀሙበትን ቃል ይጻፉ።",
+  "Those are the same word already.": "እነዚህ አስቀድሞ አንድ ቃል ናቸው።",
   "This channel or group isn't connected any more.": "ይህ ቻናል ወይም ግሩፕ ከእንግዲህ አልተገናኘም።",
   "The first hour must be before the last.": "የመጀመሪያው ሰዓት ከመጨረሻው በፊት መሆን አለበት።",
   "The bot needs the right to add members for this.": "ለዚህ ቦቱ አባላትን የመጨመር ፈቃድ ያስፈልገዋል።",
@@ -532,6 +542,7 @@ const AM: Record<string, string> = {
 
 /** Messages with a number or a name in them. `$1`… are the parts kept as they are. */
 const AM_PATTERNS: Array<[RegExp, string]> = [
+  [/^Up to (\d+) words\.$/, "እስከ $1 ቃላት።"],
   [/^At most (\d+) days\.$/, "ቢበዛ $1 ቀናት።"],
   [
     /^This discount code is for orders of ([\d,]+) ETB or more\.$/,

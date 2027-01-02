@@ -1,13 +1,15 @@
 import { eq } from "drizzle-orm";
-import { Bot, InlineKeyboard, Keyboard, type Api } from "grammy";
+import { Bot, InlineKeyboard, Keyboard, type Api, type Context } from "grammy";
 import { db } from "../db";
-import { orders } from "../db/schema";
+import { orders, users } from "../db/schema";
 import { trustedShopId } from "../db/scope";
 import { env } from "../env";
 import { ApiError } from "../lib/errors";
 import { errorIn } from "../lib/i18n-errors";
 import { log } from "../lib/logger";
+import { sharedRateLimit } from "../lib/rate-limit";
 import { both, pick, type Lang, type Say } from "../lib/say";
+import { wordsOf } from "../lib/start-param";
 import { normalizeEtPhone } from "../lib/text";
 import { keepFromBot, letEndFromBot } from "../services/alerts";
 import {
@@ -23,6 +25,7 @@ import { languagesOf } from "../services/queue";
 import { changeStatus } from "../services/orders";
 import { roleIn, shopById } from "../services/shops";
 import { setCanMessage, setVerifiedPhone, upsertTelegramUser } from "../services/users";
+import { alertFromBot, askedIn, chatAnswer, inlineAnswer } from "./find";
 
 /**
  * @yenestorebot. The chat is where messages arrive, and it leads into the Mini App: the Open button
@@ -32,9 +35,20 @@ import { setCanMessage, setVerifiedPhone, upsertTelegramUser } from "../services
  *   a shared contact       the buyer's checked phone (only their own number counts)
  *   Confirm / Call buyer   buttons in the shop's new-order alert (staff only, checked per press)
  *   a shop's own channel   being added, its rights, join requests, "Post this?" (services/channels.ts)
+ *   words written to it    searched, and answered with the first items (bot/find.ts)
+ *   @yenestorebot bag      the same in any chat, to pick an item and send it
  *   blocking the bot       marks the person unreachable
  * Sending is done by the job runner from the outbox, never directly from here.
  */
+/** What Telegram sends the bot; scripts/set-webhook.ts tells Telegram. */
+export const BOT_UPDATES = [
+  "message",
+  "callback_query",
+  "my_chat_member",
+  "chat_join_request",
+  "inline_query",
+] as const;
+
 export const START_TEXT =
   "Welcome to Yene Store.\n\nTap Open Yene Store to start. Messages about your orders will arrive here.";
 const START = both(
@@ -62,6 +76,41 @@ async function runs(api: Api, chatId: number, userId: number): Promise<boolean> 
 async function langFor(userId: number | undefined): Promise<Lang> {
   if (!userId) return "en";
   return (await languagesOf(db, [userId])).get(userId) ?? "en";
+}
+
+const SLOW_DOWN = both("That was a lot at once. Please wait a moment.", "በአንድ ጊዜ ብዙ ነበር። እባክዎ ትንሽ ይጠብቁ።");
+
+/** Answers words with what the shops have. False when searching is switched off. */
+async function answerWords(ctx: Context, words: string, lang: Lang): Promise<boolean> {
+  const from = ctx.from!;
+  const limited = await sharedRateLimit(`bot-find:${from.id}`, { limit: 20, windowMs: 60_000 });
+  if (!limited.ok) {
+    await ctx.reply(pick(SLOW_DOWN, lang));
+    return true;
+  }
+  const [viewer] = await db
+    .select({ id: users.id, personalised: users.personalised })
+    .from(users)
+    .where(eq(users.id, from.id));
+  const a = await chatAnswer(words, lang, viewer ?? null);
+  if (!a) return false;
+  const more = {
+    parse_mode: "HTML" as const,
+    reply_markup: a.keyboard,
+    // "Tell me" reads the words from the message this replies to.
+    reply_parameters: { message_id: ctx.msg!.message_id, allow_sending_without_reply: true },
+  };
+  if (a.photo) {
+    try {
+      await ctx.replyWithPhoto(a.photo, { caption: a.text, ...more });
+      return true;
+    } catch (err) {
+      // Telegram could not fetch the picture: the words alone still help.
+      log.warn("search answer sent without its photo", { err });
+    }
+  }
+  await ctx.reply(a.text, { ...more, link_preview_options: { is_disabled: true } });
+  return true;
 }
 
 /** The English of an answer, for the checks below that read it. */
@@ -92,6 +141,9 @@ export function createBot(token = env.TELEGRAM_BOT_TOKEN) {
     await upsertTelegramUser(ctx.from);
     await setCanMessage(ctx.from.id, true);
     const lang = await langFor(ctx.from.id);
+    // "See all 48 in Yene Store" over the rows in another chat: the same words, answered here.
+    const words = wordsOf(ctx.match);
+    if (words && (await answerWords(ctx, words, lang))) return;
     await ctx.reply(pick(START, lang), {
       reply_markup: new InlineKeyboard().webApp(pick(OPEN_YENE_STORE, lang), env.MINIAPP_URL),
     });
@@ -316,6 +368,47 @@ export function createBot(token = env.TELEGRAM_BOT_TOKEN) {
       if (!(err instanceof ApiError)) log.error("channel post button failed", { err });
       await ctx.answerCallbackQuery({ text: said, show_alert: true });
     }
+  });
+
+  // ── Searching from Telegram (bot/find.ts) ──
+
+  bot.on("inline_query", async (ctx) => {
+    const lang = await langFor(ctx.from.id);
+    try {
+      const { results, ...rest } = await inlineAnswer(ctx.inlineQuery.query, ctx.inlineQuery.offset, lang);
+      // Kept by Telegram for a minute, for this person: the words are in their language.
+      await ctx.answerInlineQuery(results, { ...rest, cache_time: 60, is_personal: true });
+    } catch (err) {
+      // Too late to answer (the person typed on) is normal.
+      log.warn("inline search not answered", { err });
+    }
+  });
+
+  bot.callbackQuery("fa", async (ctx) => {
+    const lang = await langFor(ctx.from.id);
+    try {
+      const asked = askedIn(ctx.callbackQuery.message?.reply_to_message?.text);
+      const limited = await sharedRateLimit(`alerts:${ctx.from.id}`, { limit: 30, windowMs: 10 * 60_000 });
+      const text = limited.ok ? await alertFromBot(ctx.from.id, asked) : SLOW_DOWN;
+      await ctx.answerCallbackQuery({ text: pick(text, lang), show_alert: true });
+    } catch (err) {
+      const said = err instanceof ApiError ? errorIn(lang, err.message) : pick(WENT_WRONG, lang);
+      if (!(err instanceof ApiError)) log.error("alert from the bot failed", { err });
+      await ctx.answerCallbackQuery({ text: said, show_alert: true });
+    }
+  });
+
+  // Last of the messages: words nothing above took. Not a command, and not a card someone picked
+  // from the rows while in this chat.
+  bot.on("message:text", async (ctx) => {
+    if (ctx.chat.type !== "private" || ctx.msg.via_bot || ctx.msg.text.startsWith("/")) return;
+    await upsertTelegramUser(ctx.from);
+    await setCanMessage(ctx.from.id, true);
+    const lang = await langFor(ctx.from.id);
+    if (await answerWords(ctx, ctx.msg.text, lang)) return;
+    await ctx.reply(pick(START, lang), {
+      reply_markup: new InlineKeyboard().webApp(pick(OPEN_YENE_STORE, lang), env.MINIAPP_URL),
+    });
   });
 
   bot.on("my_chat_member", async (ctx) => {

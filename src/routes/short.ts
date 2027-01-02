@@ -1,14 +1,18 @@
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Context, Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { env } from "../env";
+import { ApiError } from "../lib/errors";
 import { clientIp, rateLimit } from "../lib/rate-limit";
-import { SHOP_CODE_RE } from "../lib/start-param";
+import { searchParam, SHOP_CODE_RE } from "../lib/start-param";
+import { FIND_JS, findPath, readLook, searchPage, suggestPanel, type WebLook } from "../lib/web-find";
 import {
   aboutPage,
   applyPage,
   busyPage,
+  FIND_SCRIPT,
   homePage,
   listPath,
   type HomeData,
@@ -50,6 +54,8 @@ import {
   webShopItems,
   webShops,
 } from "../services/seo";
+import { find, findFilters, readAddress } from "../services/find";
+import { searchStart, suggest } from "../services/find-suggest";
 import { shareImageUrl } from "../services/share";
 
 /**
@@ -68,7 +74,9 @@ import { shareImageUrl } from "../services/share";
  * - One address can look up 120 shop or item pages a minute (answers kept for a minute don't
  *   count). Past that it gets "try again" (429), which search engines read as "slow down", with
  *   a button that still opens the bot.
- * - Pages run no scripts; every value is escaped (lib/web-pages.ts).
+ * - Pages run one script, our own /_w/find.js (suggestions under the search box), and nothing else may
+ *   run (the Content-Security-Policy names that one file); every value is escaped (lib/web-pages.ts).
+ * - /search is for people: search engines are asked to stay out of its endless combinations.
  */
 const PRODUCT_RE = /^[A-Za-z0-9]{6}$/;
 const PAGE_MAX_AGE = 60;
@@ -109,7 +117,7 @@ function pageCsp() {
   const origins = new Set(["'self'", new URL(env.PUBLIC_API_URL).origin]);
   if (env.S3_PUBLIC_URL && /^https?:\/\//.test(env.S3_PUBLIC_URL))
     origins.add(new URL(env.S3_PUBLIC_URL).origin);
-  return `default-src 'none'; img-src ${[...origins].join(" ")}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+  return `default-src 'none'; img-src ${[...origins].join(" ")}; style-src 'unsafe-inline'; script-src ${base()}${FIND_SCRIPT}; connect-src ${base()}/_w/find; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
 }
 
 // ── Answers kept for a minute ───────────────────────────────
@@ -227,6 +235,64 @@ async function listAnswer(c: Context, what: ListKind, slug: string | null, page:
 
 const serveList = (c: Context, what: ListKind, slug: string | null = null, page = 1) =>
   serve(c, listPath(what, slug, page), () => listAnswer(c, what, slug, page), "");
+
+/** Who searched, for counting a word once a day per person: never the address itself. */
+const SALT = randomBytes(16);
+const visitorOf = (c: Context) =>
+  createHash("sha256")
+    .update(SALT)
+    .update(clientIp(c.req.raw.headers, env.TRUSTED_PROXY_HOPS))
+    .digest("base64url")
+    .slice(0, 16);
+
+/** Popular words, or none while the marketplace is off. */
+const popularWords = (hl: Hl) =>
+  searchStart(null, hl).then(
+    (s) => s.popular,
+    () => [],
+  );
+/** The marketplace is switched off: as if nothing was found, never an error page. */
+const orOff = <T>(work: Promise<T>): Promise<T | null> =>
+  work.catch((err: unknown) => {
+    if (err instanceof ApiError && err.code === "feature_off") return null;
+    throw err;
+  });
+
+/** /search?q=…: results, filters with their counts, and the closest items when nothing matches. */
+async function searchAnswer(c: Context, look: WebLook): Promise<Page> {
+  const ctx = ctxOf(c);
+  const asked = readAddress((name) => {
+    const v = new URL(findPath(look, "en"), base()).searchParams.get(name);
+    return v ?? undefined;
+  });
+  const empty = findPath({ ...look, page: 1 }, "en") === "/search";
+  // Choosing filters is the same search going on: only the words on their own are counted.
+  const count = findPath({ ...look, q: "" }, "en") === "/search";
+  const [r, f, popular] = await Promise.all([
+    empty ? null : orOff(find({ ...asked, visitor: visitorOf(c), count })),
+    empty ? null : orOff(findFilters(asked)),
+    popularWords(ctx.hl),
+  ]);
+  return searchPage(ctx, look, r, f, popular, yeneImage());
+}
+function serveSearch(c: Context) {
+  const look = readLook((name) => c.req.query(name));
+  return serve(c, findPath(look, "en"), () => searchAnswer(c, look), look.q ? searchParam(look.q) : "");
+}
+
+/** The panel under the box while typing: a piece of markup, for our own script only. */
+async function suggestions(c: Context) {
+  const q = (c.req.query("q") ?? "").slice(0, 80);
+  const ip = clientIp(c.req.raw.headers, env.TRUSTED_PROXY_HOPS);
+  c.header("X-Robots-Tag", "noindex");
+  if (!rateLimit(`short-suggest:${ip}`, { limit: 300, windowMs: 60_000 }).ok) return c.body(null, 429);
+  const ctx = ctxOf(c);
+  const found = q.trim() ? await orOff(suggest({ q })) : null;
+  const popular = q.trim() ? [] : await popularWords(ctx.hl);
+  c.header("Content-Security-Policy", "default-src 'none'");
+  c.header("X-Content-Type-Options", "nosniff");
+  return text(c, suggestPanel(ctx, q, found, popular), "text/html; charset=utf-8", PAGE_MAX_AGE);
+}
 
 /** A shop's old code moves to its current one (same page, same language); otherwise not found. */
 async function missing(c: Context, code: string, rest = ""): Promise<Page> {
@@ -349,8 +415,13 @@ export function mountShortLinks(app: Hono) {
   );
   app.get("/favicon.svg", (c) => text(c, markSvg(64), "image/svg+xml", 86_400));
   app.get("/favicon.ico", (c) => c.redirect("/favicon.svg", 301));
-  app.get("/_w/:file", async (c) => {
+  app.get(FIND_SCRIPT, (c) => {
+    c.header("X-Content-Type-Options", "nosniff");
+    return text(c, FIND_JS, "text/javascript; charset=utf-8", 3600);
+  });
+  app.get("/_w/:file", async (c, next) => {
     const name = c.req.param("file");
+    if (name === "find") return next();
     const body = WEB_ASSETS.has(name) ? await webAsset(name) : null;
     if (!body) return c.notFound();
     c.header("Content-Type", "image/webp");
@@ -363,6 +434,9 @@ export function mountShortLinks(app: Hono) {
     if (body === null) return c.notFound();
     return text(c, body, "application/xml; charset=utf-8");
   });
+
+  app.get("/_w/find", (c) => suggestions(c));
+  app.get("/search", (c) => serveSearch(c));
 
   app.get("/", (c) => serve(c, "/", async () => homePage(ctxOf(c), await homeData(), yeneImage()), ""));
   // The computer version is the app itself, at its own address.
@@ -386,6 +460,7 @@ export function mountShortLinks(app: Hono) {
     if (code === "apply") return serve(c, "/apply", async () => applyPage(ctxOf(c), yeneImage()), null);
     if (code === "about") return serve(c, "/about", async () => aboutPage(ctxOf(c), yeneImage()), null);
     if (code === "products" || code === "shops") return serveList(c, code);
+    if (code === "search") return serveSearch(c);
     if (!SHOP_CODE_RE.test(code)) return send(c, notFound(c));
     return serve(c, `/${code}`, () => shopAnswer(c, code), code);
   });

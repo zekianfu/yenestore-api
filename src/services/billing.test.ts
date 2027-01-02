@@ -572,6 +572,7 @@ describe("when paid time runs out", () => {
         freeFollowerReach: null,
         channelsFree: false,
         freeTools: [],
+        searchWordsFree: false,
         payTo: { ...PAY_TO, bankName: null, bankAccount: null, bankAccountName: null },
       },
       new Date("2027-01-10T00:00:00Z"),
