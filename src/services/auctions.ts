@@ -1391,6 +1391,32 @@ export async function auctionList(opts: { tab: "ending" | "new"; kind?: string; 
   };
 }
 
+/** The auction running for an item, for its page. */
+export async function auctionFor(shopId: ShopId, productPublicId: string) {
+  if (!(await isOn("auctions"))) return null;
+  const [a] = await db
+    .select({
+      id: auctions.publicId,
+      priceSantim: auctions.priceSantim,
+      firstSantim: auctions.firstSantim,
+      endsAt: auctions.endsAt,
+    })
+    .from(auctions)
+    .innerJoin(products, eq(products.id, auctions.productId))
+    .where(
+      inShop(
+        auctions.shopId,
+        shopId,
+        eq(products.publicId, productPublicId),
+        eq(auctions.status, "open"),
+        sql`${auctions.endsAt} > now() and ${auctions.startsAt} <= now()`,
+      ),
+    )
+    .orderBy(asc(auctions.endsAt))
+    .limit(1);
+  return a ? { ...a, endsAt: a.endsAt.toISOString() } : null;
+}
+
 /** One auction as anyone sees it, with what is the viewer's own. */
 export async function auctionView(publicId: string, viewer: User) {
   if (!ID_RE.test(publicId)) throw gone();
@@ -1431,6 +1457,8 @@ export async function auctionView(publicId: string, viewer: User) {
   const kind = await kindOf(shop!.type);
   return {
     id: a.publicId,
+    /** For the Share button. */
+    link: auctionLink(env.TELEGRAM_BOT_USERNAME, a.publicId),
     status: a.status,
     item: {
       publicId: item.publicId,

@@ -16,12 +16,18 @@ import { ApiError } from "../lib/errors";
 import { log } from "../lib/logger";
 import { formatEtb } from "../lib/money";
 import { rateLimit } from "../lib/rate-limit";
+import { etbAm, momentBoth } from "../lib/say";
 import { YENE_CARD_JPEG } from "../lib/share-card";
-import { homeLink, productLink, shopLink } from "../lib/start-param";
+import { auctionLink, groupLink, homeLink, productLink, shopLink } from "../lib/start-param";
 import { readPublicImage } from "./storage";
 
 export type ShareTarget =
-  { kind: "market" } | { kind: "shop"; code: string } | { kind: "product"; code: string; productId: string };
+  | { kind: "market" }
+  | { kind: "shop"; code: string }
+  | { kind: "product"; code: string; productId: string }
+  /** People buying an item together, and an auction (2 Jan 2027). */
+  | { kind: "group"; id: string }
+  | { kind: "auction"; id: string };
 
 type Lang = "en" | "am";
 
@@ -94,6 +100,42 @@ const WORDS = {
 const place = (s: { area: string | null; city: string | null }) =>
   [s.area, s.city].filter(Boolean).join(", ");
 
+/** Only what anyone who has the link sees: no names of the people in it. */
+async function groupCard(id: string) {
+  const [r] = await db.execute<Record<string, unknown>>(sql`
+    select s.code, p.public_id as product, g.people, g.ends_at, g.off_santim as off,
+      (select min(price_santim) from variants v where v.product_id = p.id and v.active) as low,
+      (select count(*) from group_members m where m.group_id = g.id and m.status <> 'out') as joined
+    from groups g join shops s on s.id = g.shop_id join products p on p.id = g.product_id
+    where g.public_id = ${id} and g.status = 'open' and g.ends_at > now()`);
+  if (!r) return null;
+  const alone = Number(r.low);
+  return {
+    code: String(r.code),
+    productId: String(r.product),
+    people: Number(r.people),
+    joined: Number(r.joined),
+    alone,
+    price: alone - Number(r.off),
+    endsAt: new Date(r.ends_at as string),
+  };
+}
+async function auctionCard(id: string) {
+  const [r] = await db.execute<Record<string, unknown>>(sql`
+    select s.code, p.public_id as product, a.bids, a.ends_at, coalesce(a.price_santim, a.first_santim) as price
+    from auctions a join shops s on s.id = a.shop_id join products p on p.id = a.product_id
+    where a.public_id = ${id} and a.status = 'open' and a.ends_at > now()`);
+  return r
+    ? {
+        code: String(r.code),
+        productId: String(r.product),
+        bids: Number(r.bids),
+        price: Number(r.price),
+        endsAt: new Date(r.ends_at as string),
+      }
+    : null;
+}
+
 /** The card for a target, as Telegram's inline photo result. Throws 404 for anything not public. */
 export async function shareResult(target: ShareTarget, lang: Lang): Promise<InlineQueryResultPhoto> {
   const bot = env.TELEGRAM_BOT_USERNAME;
@@ -107,6 +149,32 @@ export async function shareResult(target: ShareTarget, lang: Lang): Promise<Inli
   });
   if (target.kind === "market")
     return card(shareImageUrl("y", "home", null), WORDS.market[lang], WORDS.openYene[lang], homeLink(bot));
+
+  if (target.kind === "group" || target.kind === "auction") {
+    const am = lang === "am";
+    const money = am ? etbAm : formatEtb;
+    const x = target.kind === "group" ? await groupCard(target.id) : await auctionCard(target.id);
+    const shop = x && (await openShop(x.code));
+    const p = shop && (await liveProduct(shop.id, x.productId));
+    if (!x || !shop || !p) throw new ApiError(404, "not_found", "Product not found.");
+    const ends = momentBoth(x.endsAt)[lang];
+    const words =
+      "people" in x
+        ? am
+          ? `አብረን እንግዛ፦ ${p.name}\n${x.people} ሰው ከገዛ እያንዳንዱ ${money(x.price)}፣ በ${money(x.alone)} ፋንታ።\n\nእስካሁን ${x.joined} ከ${x.people}። የሚያበቃው፦ ${ends}`
+          : `Buy this with me: ${p.name}\n${money(x.price)} each instead of ${money(x.alone)}, if ${x.people} of us buy.\n\n${x.joined} of ${x.people} so far. It ends ${ends}.`
+        : am
+          ? `ጨረታ፦ ${p.name}\nአሁን ከፍተኛው፦ ${money(x.price)}\nየሚያበቃው፦ ${ends}`
+          : `Auction: ${p.name}\n${x.bids ? "Highest bid" : "First price"}: ${money(x.price)}\nIt ends ${ends}.`;
+    const button =
+      "people" in x ? (am ? `ተቀላቀል · ${money(x.price)}` : `Join · ${money(x.price)}`) : am ? "ዋጋ ይስጡ" : "Bid";
+    return card(
+      shareImageUrl("p", p.publicId, (await firstPhoto(shop.id, p.id)) ?? shop.logo),
+      words,
+      button,
+      "people" in x ? groupLink(bot, target.id) : auctionLink(bot, target.id),
+    );
+  }
 
   const shop = await openShop(target.code);
   if (!shop) throw new ApiError(404, "not_found", "Shop not found.");

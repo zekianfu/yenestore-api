@@ -766,6 +766,8 @@ export async function groupView(publicId: string, viewer: User) {
   const open = g.status === "open" && g.endsAt.getTime() > Date.now() && row.shopStatus === "open";
   return {
     id: g.publicId,
+    /** For "Invite friends". */
+    link: groupLink(env.TELEGRAM_BOT_USERNAME, g.publicId),
     status: g.status,
     canJoin: open && !mine && people.length < g.people,
     people: g.people,

@@ -9,6 +9,7 @@ import { ALL_STAFF } from "../services/admin-shops";
 import {
   adminAuctions,
   auctionBids,
+  auctionFor,
   auctionList,
   auctionView,
   buyNow,
@@ -217,7 +218,11 @@ const join = z.object({ ...place, variantId: positiveInt, unitSantim: santim });
 
 r.get("/shops/:code/products/:id/together", async (c) => {
   const { shopId } = await resolveVisibleShop(codeOf(c));
-  return c.json({ together: await togetherOn(shopId, id10(c), c.get("user")) });
+  const [together, auction] = await Promise.all([
+    togetherOn(shopId, id10(c), c.get("user")),
+    auctionFor(shopId, id10(c)),
+  ]);
+  return c.json({ together, auction });
 });
 r.post("/shops/:code/products/:id/groups", async (c) => {
   const user = c.get("user");

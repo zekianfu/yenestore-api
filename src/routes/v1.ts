@@ -2960,6 +2960,8 @@ v1.post("/share", async (c) => {
         code: z.string().max(40),
         productId: z.string().regex(/^[A-Za-z0-9]{6}$/),
       }),
+      z.object({ kind: z.literal("group"), id: z.string().regex(/^[A-Za-z0-9]{10}$/) }),
+      z.object({ kind: z.literal("auction"), id: z.string().regex(/^[A-Za-z0-9]{10}$/) }),
     ]),
   );
   return c.json(await prepareShare(user.id, target, user.language === "am" ? "am" : "en"));
