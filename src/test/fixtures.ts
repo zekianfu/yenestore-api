@@ -52,6 +52,7 @@ export async function resetDb() {
     shop_money_settings, shop_follows, shop_posts, shop_follow_state, verify_requests, requests,
     product_search, search_same, search_days, search_totals, shop_search_days, shop_search_words,
     price_history, wholesale, deal_days, deal_items, deal_prices, deal_reminders, bans, strikes, cheat_flags,
+    things, thing_photos, id_checks, question_threads, question_messages, order_problems,
     shops, users restart identity cascade`);
   // The words that mean the same, as the migration made them.
   await db.execute(sql.raw(seedOf("0042_search.sql", "search_same")));

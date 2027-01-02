@@ -31,8 +31,10 @@ import { both } from "../lib/say";
 import { dropShopChannels } from "./channels";
 import { lockAdsView } from "./ads";
 import { changeStatus } from "./orders";
+import { closeShopProblems } from "./order-problems";
 import { refuseOwnShop } from "./own-shop";
 import { ADS_HIDDEN_KEY } from "./switches";
+import { dropShopQuestions } from "./questions";
 import { queueMessage } from "./queue";
 
 /**
@@ -274,6 +276,8 @@ export async function deleteShop(id: number, actorId: number, confirmName: strin
       await tx.delete(shopInvites).where(inShop(shopInvites.shopId, shopId));
       await tx.delete(shopMembers).where(inShop(shopMembers.shopId, shopId));
       await tx.delete(shopFollows).where(inShop(shopFollows.shopId, shopId));
+      await dropShopQuestions(tx, shop.id);
+      await closeShopProblems(tx, shop.id, actorId);
       await tx.delete(shopFollowState).where(inShop(shopFollowState.shopId, shopId));
       await tx.delete(shopPosts).where(inShop(shopPosts.shopId, shopId));
       await dropShopChannels(tx, shopId);

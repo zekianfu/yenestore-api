@@ -1531,6 +1531,102 @@ ${i.description?.trim() ? `<h2>${e(W.description[hl])}</h2><p class="desc">${e(i
   });
 }
 
+/** Something a person sells without a shop. Never their name or phone number. */
+export interface ThingPageData {
+  id: string;
+  name: string;
+  description: string | null;
+  priceSantim: number;
+  talks: boolean;
+  condition: string;
+  kind: Record<Hl, string>;
+  area: Record<Hl, string>;
+  photos: string[];
+}
+const T: Record<string, Record<Hl, string>> = {
+  new: { en: "New", am: "አዲስ" },
+  like_new: { en: "Like new", am: "እንደ አዲስ" },
+  good: { en: "Used, in good condition", am: "ያገለገለ፣ በጥሩ ሁኔታ" },
+  used: { en: "Used, with signs of wear", am: "ያገለገለ፣ የአጠቃቀም ምልክት ያለው" },
+  parts: { en: "For parts or repair", am: "ለመለዋወጫ ወይም ለጥገና" },
+  person: { en: "Sold by a person, not a shop", am: "የሚሸጠው ሱቅ ሳይሆን ሰው ነው" },
+  safe: {
+    en: "Meet in a busy place, look at it first, and pay only when you have it. Never send money before.",
+    am: "ሰው በሚበዛበት ቦታ ይገናኙ፤ መጀመሪያ ዕቃውን ይዩ፤ ገንዘብ የሚከፍሉት ሲረከቡ ብቻ ነው። አስቀድመው ገንዘብ አይላኩ።",
+  },
+  talks: { en: "The price can be discussed.", am: "በዋጋው መነጋገር ይቻላል።" },
+  kind: { en: "Kind", am: "ዓይነት" },
+  state: { en: "Condition", am: "ሁኔታ" },
+  area: { en: "Area", am: "አካባቢ" },
+  see: { en: "Ask the seller in Telegram", am: "ሻጩን በቴሌግራም ይጠይቁ" },
+};
+export function thingPage(ctx: PageCtx, t: ThingPageData, image: string): Page {
+  const hl = ctx.hl;
+  const path = `/thing/${t.id}`;
+  const url = pageUrl(ctx, path, hl);
+  const price = money(t.priceSantim, hl);
+  const state = T[t.condition]?.[hl] ?? "";
+  const rows: [string, string][] = [
+    [T.state![hl], state],
+    [T.area![hl], t.area[hl]],
+    [T.kind![hl], t.kind[hl]],
+  ];
+  const [first, ...rest] = t.photos;
+  return layout({
+    ctx,
+    path,
+    title: `${t.name} · ${price} | ${siteName(hl)}`,
+    description: clip([t.name, price, state, t.area[hl], T.person![hl]].join(" · "), 158),
+    image,
+    noindex: false,
+    data: [
+      {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        name: t.name,
+        sku: t.id,
+        url,
+        image: t.photos.length ? t.photos : [image],
+        ...(t.description ? { description: clip(t.description, 5000) } : {}),
+        offers: {
+          "@type": "Offer",
+          price: Math.round(t.priceSantim) / 100,
+          priceCurrency: "ETB",
+          availability: "https://schema.org/InStock",
+          itemCondition: `https://schema.org/${t.condition === "new" ? "NewCondition" : "UsedCondition"}`,
+          url,
+        },
+      },
+    ],
+    body: `
+${crumbs(ctx, [
+  { name: siteName(hl), path: "/" },
+  { name: t.name, path: null },
+])}
+<div class="item">
+<div class="gallery">${
+      first
+        ? `<img src="${e(first)}" alt="${e(t.name)}">${
+            rest.length
+              ? `<div class="thumbs">${rest.map((p) => `<img src="${e(p)}" alt="${e(t.name)}" loading="lazy">`).join("")}</div>`
+              : ""
+          }`
+        : `<div class="card"><div class="ph"></div></div>`
+    }</div>
+<div>
+<h1>${e(t.name)}</h1>
+<p class="big">${e(price)}</p>
+${t.talks ? `<p class="muted">${e(T.talks![hl])}</p>` : ""}
+<div class="btns">${button(telegramLink(ctx.bot, `thing_${t.id}`), T.see![hl])}</div><p class="get"><a href="${e(GET_TELEGRAM)}">${e(W.getApp[hl])}</a></p>
+<h2>${e(T.person![hl])}</h2>
+<p>${e(T.safe![hl])}</p>
+<h2>${e(W.details[hl])}</h2><dl>${rows.map(([k, v]) => `<dt>${e(k)}</dt><dd>${e(v)}</dd>`).join("")}</dl>
+${t.description ? `<h2>${e(W.description[hl])}</h2><p class="desc">${e(t.description)}</p>` : ""}
+</div>
+</div>`,
+  });
+}
+
 /** Anything buyers can't see, or a mistyped link: one page for all, so they can't be told apart. */
 export function notFoundPage(ctx: PageCtx, image: string): Page {
   const hl = ctx.hl;

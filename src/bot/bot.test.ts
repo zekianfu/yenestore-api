@@ -2,9 +2,10 @@ import { eq } from "drizzle-orm";
 import type { Bot } from "grammy";
 import { beforeEach, describe, expect, it } from "vitest";
 import { db } from "../db";
-import { orders, outbox, users } from "../db/schema";
+import { orders, outbox, questionMessages, things, users } from "../db/schema";
 import { env } from "../env";
 import { placeOrder } from "../services/orders";
+import { ask } from "../services/questions";
 import { makeShop, makeUser, resetDb } from "../test/fixtures";
 import { createBot, showOpenButton, START_TEXT } from "./bot";
 
@@ -133,5 +134,84 @@ describe("the Confirm button under a new-order alert", () => {
     expect(low.map((r) => String(r.payload.text))).toEqual([
       "Running low at bole-mobile\n\niPhone 13: 1 in stock\n\nCounted after order #1 was confirmed.",
     ]);
+  });
+});
+
+describe("questions and things in the chat", () => {
+  const sofa = async (sellerId: number) => {
+    const [t] = await db
+      .insert(things)
+      .values({
+        publicId: "Ab3dE9",
+        sellerId,
+        name: "Old sofa",
+        priceSantim: 500_000,
+        category: "furniture",
+        condition: "used",
+        area: "bole",
+        status: "live",
+        ok: true,
+        endsAt: new Date(Date.now() + 86_400_000),
+      })
+      .returning();
+    return t!.id;
+  };
+  const from = (id: number) => ({ id, is_bot: false, first_name: "Hana" });
+  const reply = (userId: number, to: string, text: string, toBot = true) =>
+    bot.handleUpdate({
+      update_id: 5,
+      message: {
+        message_id: 9,
+        date: 1_800_000_000,
+        chat: { id: userId, type: "private", first_name: "Hana" },
+        from: from(userId),
+        text,
+        reply_to_message: {
+          message_id: 8,
+          date: 1_800_000_000,
+          chat: { id: userId, type: "private", first_name: "Hana" },
+          from: toBot ? { id: 1, is_bot: true, first_name: "Yene Store" } : from(userId),
+          text: to,
+        },
+      },
+    } as never);
+  const press = (userId: number, data: string) =>
+    bot.handleUpdate({
+      update_id: 6,
+      callback_query: {
+        id: "1",
+        chat_instance: "1",
+        from: from(userId),
+        data,
+        message: {
+          message_id: 8,
+          date: 1_800_000_000,
+          chat: { id: userId, type: "private", first_name: "Hana" },
+        },
+      },
+    } as never);
+
+  it("a reply under a question answers it, only from one of its two sides", async () => {
+    const [seller, buyer, other] = [await makeUser(), await makeUser(), await makeUser()];
+    await sofa(seller.id);
+    const id = await ask(buyer, { kind: "thing", id: "Ab3dE9" }, "Is it clean?");
+    const words = async () => (await db.select().from(questionMessages)).map((m) => m.body);
+    await reply(other.id, `x\nQ${id}`, "I read this");
+    await reply(seller.id, `x\nQ${id}`, "Not to the bot", false);
+    await reply(seller.id, "x", "No mark");
+    expect(await words()).toEqual(["Is it clean?"]);
+    await reply(seller.id, `x\nQ${id}`, "Yes, very");
+    expect(await words()).toEqual(["Is it clean?", "Yes, very"]);
+    expect(calls.at(-1)?.payload.text).toBe("Sent ✓");
+  });
+
+  it("Sold under the bot's message works only for its seller", async () => {
+    const [seller, other] = [await makeUser(), await makeUser()];
+    const id = await sofa(seller.id);
+    const status = async () => (await db.select().from(things))[0]!.status;
+    await press(other.id, `ts:${id}`);
+    expect(await status()).toBe("live");
+    await press(seller.id, `ts:${id}`);
+    expect(await status()).toBe("sold");
   });
 });

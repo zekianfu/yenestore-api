@@ -18,6 +18,7 @@ import {
   plans,
   shopMembers,
   shops,
+  things,
   type PaidTool,
 } from "../db/schema";
 import { inShop, trustedShopId, type ShopId } from "../db/scope";
@@ -29,6 +30,7 @@ import { both, dayBoth, etbAm, type Both, type Say } from "../lib/say";
 import { adminPaymentLink, manageBillingLink, manageLink } from "../lib/start-param";
 import { queueMessage } from "./queue";
 import { paperExists, receiptBelongsTo } from "./storage";
+import { feeConfirmed, feeRejected } from "./things";
 
 // ── Settings ─────────────────────────────────────────────────
 
@@ -685,7 +687,7 @@ export async function confirmPayment(id: number, staffId: number) {
   return db.transaction(async (tx) => {
     const [p] = await tx.select().from(payments).where(eq(payments.id, id)).for("update");
     if (!p) throw new ApiError(404, "not_found", "Payment not found.");
-    if (p.kind !== "plan")
+    if (p.kind !== "plan" && p.kind !== "thing")
       throw new ApiError(
         409,
         "conflict",
@@ -695,6 +697,24 @@ export async function confirmPayment(id: number, staffId: number) {
       );
     if (p.status !== "waiting") throw new ApiError(409, "conflict", "This payment was already checked.");
     await refuseOwnPayment(tx, p, staffId);
+    // A fee to sell one thing without a shop (services/things.ts).
+    if (p.kind === "thing") {
+      const until = await feeConfirmed(tx, p);
+      await tx
+        .update(payments)
+        .set({
+          status: "confirmed",
+          decidedBy: staffId,
+          decidedAt: sql`now()`,
+          coveredUntil: until,
+          updatedAt: sql`now()`,
+        })
+        .where(eq(payments.id, id));
+      await tx
+        .insert(auditLog)
+        .values({ actorUserId: staffId, action: "billing.confirm", target: `payment:${id}` });
+      return id;
+    }
     const [shop] = await tx.select().from(shops).where(eq(shops.id, p.shopId!)).for("update");
     if (!shop) throw new ApiError(404, "not_found", "Shop not found.");
     // A shop that is free for life owes nothing: the money goes back instead.
@@ -775,7 +795,7 @@ export async function rejectPayment(id: number, staffId: number, note: string, r
   return db.transaction(async (tx) => {
     const [p] = await tx.select().from(payments).where(eq(payments.id, id)).for("update");
     if (!p) throw new ApiError(404, "not_found", "Payment not found.");
-    if (p.kind !== "plan")
+    if (p.kind !== "plan" && p.kind !== "thing")
       throw new ApiError(
         409,
         "conflict",
@@ -795,10 +815,6 @@ export async function rejectPayment(id: number, staffId: number, note: string, r
         updatedAt: sql`now()`,
       })
       .where(eq(payments.id, id));
-    const [shop] = await tx
-      .select({ id: shops.id, name: shops.name, code: shops.code })
-      .from(shops)
-      .where(eq(shops.id, p.shopId!));
     await tx.insert(auditLog).values({
       shopId: p.shopId,
       actorUserId: staffId,
@@ -806,6 +822,14 @@ export async function rejectPayment(id: number, staffId: number, note: string, r
       target: `payment:${id}`,
       data: { note: reason, refund },
     });
+    if (p.kind === "thing") {
+      await feeRejected(tx, p, reason, refund);
+      return id;
+    }
+    const [shop] = await tx
+      .select({ id: shops.id, name: shops.name, code: shops.code })
+      .from(shops)
+      .where(eq(shops.id, p.shopId!));
     for (const o of await ownersOf(p.shopId!, tx))
       await queueMessage(tx, {
         chatId: o,
@@ -845,13 +869,16 @@ export async function markRefunded(id: number, staffId: number) {
       target: `payment:${id}`,
     });
     // A plan payment belongs to a shop: its owner is told the money is on its way back.
-    if (p.shopId !== null) {
-      const [shop] = await tx
-        .select({ name: shops.name, code: shops.code, deletedAt: shops.deletedAt })
-        .from(shops)
-        .where(eq(shops.id, p.shopId));
-      if (shop?.deletedAt) {
-        // A deleted shop has no team or page left: tell the person who sent the receipt, no button.
+    if (p.shopId !== null || p.kind === "thing") {
+      const [shop] = p.shopId
+        ? await tx
+            .select({ name: shops.name, code: shops.code, deletedAt: shops.deletedAt })
+            .from(shops)
+            .where(eq(shops.id, p.shopId))
+        : [];
+      if (!shop || shop.deletedAt) {
+        // A deleted shop has no team or page left, and a thing has no shop: tell the person who
+        // sent the receipt, no button.
         await queueMessage(tx, {
           chatId: p.submittedBy,
           dedupeKey: `pay${id}:refunded:${p.submittedBy}`,
@@ -861,7 +888,7 @@ export async function markRefunded(id: number, staffId: number) {
           ),
         });
       } else
-        for (const o of await ownersOf(p.shopId, tx))
+        for (const o of await ownersOf(p.shopId!, tx))
           await queueMessage(tx, {
             chatId: o,
             dedupeKey: `pay${id}:refunded:${o}`,
@@ -960,11 +987,13 @@ export async function listPayments(tab: PaymentTab) {
       shopName: shops.name,
       applicationId: payments.applicationId,
       adId: payments.adId,
+      thingName: things.name,
       createdAt: payments.createdAt,
     })
     .from(payments)
     .leftJoin(plans, eq(plans.id, payments.planId))
     .leftJoin(shops, eq(shops.id, payments.shopId))
+    .leftJoin(things, eq(things.id, payments.thingId))
     .where(inArray(payments.status, TAB_STATUSES[tab]))
     .orderBy(tab === "done" ? desc(payments.id) : asc(payments.id))
     .limit(100);
@@ -985,10 +1014,12 @@ export async function paymentDetail(id: number) {
       planName: plans.name,
       shopName: shops.name,
       shopCode: shops.code,
+      thingName: things.name,
     })
     .from(payments)
     .leftJoin(plans, eq(plans.id, payments.planId))
     .leftJoin(shops, eq(shops.id, payments.shopId))
+    .leftJoin(things, eq(things.id, payments.thingId))
     .where(eq(payments.id, id));
   if (!p) throw new ApiError(404, "not_found", "Payment not found.");
   const { receiptKey, ...rest } = p.payment;
@@ -998,6 +1029,7 @@ export async function paymentDetail(id: number) {
     planName: p.planName,
     shopName: p.shopName,
     shopCode: p.shopCode,
+    thingName: p.thingName,
   };
 }
 

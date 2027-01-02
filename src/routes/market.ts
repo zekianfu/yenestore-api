@@ -18,8 +18,10 @@ import {
   toDecide,
 } from "../services/bans";
 import { body, idParam, positiveInt } from "./helpers";
+import { sell } from "./sell";
 
 export const market = new Hono<AuthEnv>();
+market.route("/", sell);
 
 // ── Bans ─────────────────────────────────────────────────────
 

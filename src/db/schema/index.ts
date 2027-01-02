@@ -1,5 +1,6 @@
 import type { PageDoc } from "../../services/shop-page";
 import { sql } from "drizzle-orm";
+import { questionThreads, things } from "./market";
 import {
   type AnyPgColumn,
   bigint,
@@ -63,7 +64,7 @@ export const actorKind = pgEnum("actor_kind", ["buyer", "staff", "system", "plat
 export const outboxStatus = pgEnum("outbox_status", ["pending", "sent", "dead"]);
 export const jobStatus = pgEnum("job_status", ["pending", "running", "done", "failed"]);
 /** Paywall: the opening fee (with the application) or a plan's months (from the shop). */
-export const paymentKind = pgEnum("payment_kind", ["opening", "plan", "ad"]);
+export const paymentKind = pgEnum("payment_kind", ["opening", "plan", "ad", "thing"]);
 export const paymentMethod = pgEnum("payment_method", ["telebirr", "bank"]);
 export const paymentStatus = pgEnum("payment_status", [
   "waiting",
@@ -1037,6 +1038,8 @@ export const payments = pgTable(
     planId: integer().references(() => plans.id),
     /** For an ad payment: the ad it pays for. */
     adId: integer().references((): AnyPgColumn => ads.id),
+    /** For a paid place in "Sell one thing": the thing. There is no shop. */
+    thingId: integer().references((): AnyPgColumn => things.id),
     months: smallint(),
     amountSantim: bigint({ mode: "number" }).notNull(),
     method: paymentMethod().notNull(),
@@ -1068,10 +1071,11 @@ export const payments = pgTable(
     index("payments_shop_idx").on(t.shopId, t.id),
     index("payments_application_idx").on(t.applicationId),
     index("payments_ad_idx").on(t.adId),
+    index("payments_thing_idx").on(t.thingId),
     check(
       "payments_kind_target",
       // kind::text: the 'ad' value is added in the same migration, so it can't be used as the type yet.
-      sql`(${t.kind} = 'opening' and ${t.applicationId} is not null) or (${t.kind} = 'plan' and ${t.shopId} is not null and ${t.planId} is not null and ${t.months} > 0) or (${t.kind}::text = 'ad' and ${t.shopId} is not null and ${t.adId} is not null)`,
+      sql`(${t.kind} = 'opening' and ${t.applicationId} is not null) or (${t.kind} = 'plan' and ${t.shopId} is not null and ${t.planId} is not null and ${t.months} > 0) or (${t.kind}::text = 'ad' and ${t.shopId} is not null and ${t.adId} is not null) or (${t.kind}::text = 'thing' and ${t.thingId} is not null)`,
     ),
   ],
 );
@@ -1094,6 +1098,8 @@ export const reviews = pgTable(
       .references(() => users.id),
     rating: smallint().notNull(),
     body: varchar({ length: 1000 }),
+    /** Up to 3 photos by the buyer, r/…. */
+    photos: text().array().notNull().default([]),
     reply: varchar({ length: 500 }),
     repliedBy: bigint({ mode: "number" }).references(() => users.id),
     repliedAt: ts(),
@@ -1106,6 +1112,7 @@ export const reviews = pgTable(
   (t) => [
     check("reviews_rating", sql`${t.rating} between 1 and 5`),
     index("reviews_shop_idx").on(t.shopId, t.id),
+    index("reviews_photos_idx").using("gin", t.photos),
     // A review's shop is always its order's shop: the database itself now holds this.
     foreignKey({
       name: "reviews_order_shop_fk",
@@ -1214,11 +1221,12 @@ export const reports = pgTable(
     reporterId: bigint({ mode: "number" })
       .notNull()
       .references(() => users.id),
-    shopId: integer()
-      .notNull()
-      .references(() => shops.id),
+    /** Null for a thing a person sells, or a conversation. */
+    shopId: integer().references(() => shops.id),
     /** Null when the whole shop is reported. */
     productId: integer(),
+    thingId: integer().references((): AnyPgColumn => things.id),
+    threadId: integer().references((): AnyPgColumn => questionThreads.id, { onDelete: "set null" }),
     reason: reportReason().notNull(),
     note: varchar({ length: 500 }),
     status: reportStatus().notNull().default("open"),
@@ -1239,6 +1247,12 @@ export const reports = pgTable(
     uniqueIndex("reports_open_shop")
       .on(t.reporterId, t.shopId)
       .where(sql`${t.status} = 'open' and ${t.productId} is null`),
+    uniqueIndex("reports_open_thing")
+      .on(t.reporterId, t.thingId)
+      .where(sql`${t.status} = 'open' and ${t.thingId} is not null`),
+    uniqueIndex("reports_open_thread")
+      .on(t.reporterId, t.threadId)
+      .where(sql`${t.status} = 'open' and ${t.threadId} is not null`),
     index("reports_list_idx").on(t.status, t.id),
   ],
 );

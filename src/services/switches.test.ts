@@ -96,6 +96,15 @@ describe("feature switches", () => {
       "ads",
       "foryou",
       "channels",
+      "questions",
+      "saved",
+      "posts_to_items",
+      "group_buy",
+      "deals",
+      "share_earn",
+      "wholesale",
+      "sell_one",
+      "auctions",
     ]);
     expect(list.switches.filter((x) => !x.key.startsWith("signup_")).every((x) => x.on)).toBe(true);
     expect(list.switches.filter((x) => x.key.startsWith("signup_")).every((x) => !x.on)).toBe(true);

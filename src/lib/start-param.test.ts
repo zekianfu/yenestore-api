@@ -74,4 +74,23 @@ describe("isValidShopCode", () => {
       expect(isValidShopCode(v)).toBe(false);
     }
   });
+
+  it("a thing, the seller's page, a question, and the team's links to them", () => {
+    expect(parseStartParam("thing_Ab3dE9")).toEqual({ kind: "thing", thingId: "Ab3dE9" });
+    expect(parseStartParam("sell")).toEqual({ kind: "sell" });
+    expect(parseStartParam("question_12")).toEqual({ kind: "question", questionId: 12 });
+    expect(parseStartParam("admin_t12")).toEqual({ kind: "admin", thingId: 12 });
+    expect(parseStartParam("admin_c12")).toEqual({ kind: "admin", problemId: 12 });
+    expect(parseStartParam("manage_hana-bags_problems")).toEqual({
+      kind: "manage",
+      code: "hana-bags",
+      page: "problems",
+    });
+    for (const bad of ["question_0", "question_x", "admin_t0", "thing_ab", "sell_1"])
+      expect(parseStartParam(bad)).toEqual({ kind: "unknown" });
+    for (const taken of ["thing", "things", "sell", "question", "questions"])
+      expect(isValidShopCode(taken)).toBe(false);
+    // A shop that took the word before keeps its own item links.
+    expect(parseStartParam("thing_pAb3dE9")).toMatchObject({ kind: "product", code: "thing" });
+  });
 });

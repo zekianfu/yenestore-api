@@ -11,7 +11,9 @@ import { InitDataError, verifyInitData } from "../lib/telegram/init-data";
 import { verifySignedContact } from "../lib/telegram/contact";
 import { requireSession, type AuthEnv } from "../middleware/auth";
 import { decideCount } from "../services/bans";
-import { body, positiveInt } from "./helpers";
+import { teamProblemCount } from "../services/order-problems";
+import { thingsToCheck } from "../services/things";
+import { body, paperResponse, positiveInt } from "./helpers";
 import { market } from "./market";
 import { getSearchListing, setSearchListing } from "../services/seo";
 import {
@@ -438,7 +440,7 @@ v1.post("/client-errors", async (c) => {
 v1.get("/share/img/:kind/:file", async (c) => {
   const kind = c.req.param("kind");
   const id = c.req.param("file").replace(/\.jpg$/, "");
-  if (!["y", "s", "p"].includes(kind) || id.length > 40)
+  if (!["y", "s", "p", "t"].includes(kind) || id.length > 40)
     throw new ApiError(404, "not_found", "Photo not found.");
   const address = clientIp(c.req.raw.headers, env.TRUSTED_PROXY_HOPS);
   // No sign-in here, so each address gets a limit before any database lookup.
@@ -2094,14 +2096,16 @@ const noteBody = z.object({ note: z.string().trim().min(5, "Write at least a few
 
 v1.get("/admin/dashboard", async (c) => {
   await requirePlatform(c.get("user").id, ALL_STAFF);
-  const [d, openReports, badgeRequests, stuck, toDecide] = await Promise.all([
+  const [d, openReports, badgeRequests, stuck, toDecide, things, problems] = await Promise.all([
     dashboard(),
     openReportCount(),
     pendingVerifyCount(),
     stuckCount(),
     decideCount(),
+    thingsToCheck(),
+    teamProblemCount(),
   ]);
-  return c.json({ ...d, openReports, badgeRequests, stuck, toDecide });
+  return c.json({ ...d, openReports, badgeRequests, stuck, toDecide, things, problems });
 });
 
 const shopFilter = z.enum(["all", "setup", "open", "paused", "closed"]);
@@ -2447,19 +2451,6 @@ v1.get("/admin/requests/:id/papers/:kind", async (c) => {
   if (!kind.success) throw new ApiError(404, "not_found", "Photo not found.");
   return paperResponse(await requestPaper(requestIdParam(c), kind.data));
 });
-
-/** A private photo passed through for staff only. Never cached anywhere. */
-function paperResponse(paper: Awaited<ReturnType<typeof readPaper>>) {
-  return new Response(paper.body, {
-    headers: {
-      "Content-Type": paper.type,
-      "Content-Length": String(paper.size),
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
-      "Content-Disposition": "inline",
-    },
-  });
-}
 
 v1.post("/admin/requests/:id/approve", async (c) => {
   const user = c.get("user");
@@ -2958,6 +2949,7 @@ v1.post("/share", async (c) => {
         code: z.string().max(40),
         productId: z.string().regex(/^[A-Za-z0-9]{6}$/),
       }),
+      z.object({ kind: z.literal("thing"), thingId: z.string().regex(/^[A-Za-z0-9]{6}$/) }),
     ]),
   );
   return c.json(await prepareShare(user.id, target, user.language === "am" ? "am" : "en"));
@@ -3096,7 +3088,11 @@ v1.post("/shops/:code/orders/:publicId/review", async (c) => {
   const { shopId } = await resolveShop(codeParam(c));
   const input = await body(
     c,
-    z.object({ rating: z.number().int().min(1).max(5), body: z.string().max(1000).nullish() }),
+    z.object({
+      rating: z.number().int().min(1).max(5),
+      body: z.string().max(1000).nullish(),
+      photos: z.array(z.string().max(160)).max(3).optional(),
+    }),
   );
   await createReview(shopId, user.id, orderIdParam(c), input);
   return c.json(await buyerOrder(shopId, user.id, orderIdParam(c)), 201);
