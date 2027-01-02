@@ -40,7 +40,7 @@ async function itemOf(shopId: ShopId, publicId: string) {
       name: products.name,
       priceUnit: products.priceUnit,
       photo: sql<string | null>`(select ${productPhotos.url} from ${productPhotos}
-        where ${productPhotos.productId} = ${products.id} order by ${productPhotos.sort} limit 1)`,
+        where ${productPhotos.productId} = products.id order by ${productPhotos.sort} limit 1)`,
     })
     .from(products)
     .where(inShop(products.shopId, shopId, eq(products.publicId, publicId), isNull(products.deletedAt)));
