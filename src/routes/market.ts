@@ -18,12 +18,14 @@ import {
   toDecide,
 } from "../services/bans";
 import { auctionRoutes } from "./auctions";
+import { catalogueRoutes } from "./catalogue";
 import { postRoutes } from "./posts";
 import { body, idParam, positiveInt } from "./helpers";
 
 export const market = new Hono<AuthEnv>();
 market.route("/", auctionRoutes);
 market.route("/", postRoutes);
+market.route("/", catalogueRoutes);
 
 // ── Bans ─────────────────────────────────────────────────────
 

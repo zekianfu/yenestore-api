@@ -66,6 +66,7 @@ export const MARKET_AM: Record<string, string> = {
     "በጨረታዎ ላይ ሰዎች ዋጋ እየሰጡ ነው። እስኪያበቃ ይጠብቁ ወይም መጀመሪያ ያቁሙት።",
   "People are waiting in a group to buy together. Wait until it ends, or stop it first.":
     "ሰዎች አብረው ለመግዛት በቡድን እየጠበቁ ነው። እስኪያበቃ ይጠብቁ ወይም መጀመሪያ ያቁሙት።",
+  "This category isn't there any more.": "ይህ ምድብ ከአሁን በኋላ የለም።",
   // Posts become items
   "This is no longer in the list.": "ይህ ከአሁን በኋላ በዝርዝሩ ውስጥ የለም።",
   "Say how many you have of each.": "ከእያንዳንዱ ስንት እንዳለዎት ይጻፉ።",

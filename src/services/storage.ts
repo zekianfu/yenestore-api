@@ -85,15 +85,16 @@ export async function createUpload(shopId: ShopId, kind: UploadKind, contentType
   return { url: uploadUrl, fields, key, publicUrl: mediaUrl(key)! };
 }
 
-/** Saves a photo the server made itself (from a Telegram post), where the shop's own uploads go. */
-export async function savePhoto(shopId: ShopId, webp: Buffer): Promise<string> {
-  const key = `s/${shopId}/${FOLDER.product}/${randomUUID()}.webp`;
+/** Saves a photo the server made itself (from a Telegram post, a copy), where the shop's own uploads go. */
+export async function savePhoto(shopId: ShopId, bytes: Buffer, like = ".webp"): Promise<string> {
+  const ext = /\.(jpg|png)$/.exec(like)?.[1] ?? "webp";
+  const key = `s/${shopId}/${FOLDER.product}/${randomUUID()}.${ext}`;
   await requireStorage().send(
     new PutObjectCommand({
       Bucket: env.S3_BUCKET!,
       Key: key,
-      Body: webp,
-      ContentType: "image/webp",
+      Body: bytes,
+      ContentType: ext === "jpg" ? "image/jpeg" : `image/${ext}`,
       CacheControl: "public, max-age=31536000, immutable",
     }),
   );
